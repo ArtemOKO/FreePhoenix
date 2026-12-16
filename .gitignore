@@ -15,6 +15,9 @@
 # Graphify knowledge graph
 graphify-out/
 
+# Local Claude Code settings, with paths of this computer
+.claude/
+
 # Secrets and local data: never commit these
 .env
 .env.*

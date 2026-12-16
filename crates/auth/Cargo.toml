@@ -1,0 +1,16 @@
+[package]
+name = "freephoenix-auth"
+description = "Sign-in methods and secret handling for FreePhoenix"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+zeroize.workspace = true

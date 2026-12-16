@@ -1,0 +1,51 @@
+# Makes a draft release for a version tag. Publishing it is a manual step.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare the tag with the workspace version
+        run: test "$GITHUB_REF_NAME" = "v$(scripts/version.sh)"
+
+  packages:
+    name: Packages
+    needs: version
+    uses: ./.github/workflows/packages.yml
+
+  draft:
+    name: Draft release
+    needs: packages
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*ree?hoenix-*"
+          merge-multiple: true
+          # Otherwise the action unpacks the portable zip.
+          skip-decompress: true
+          path: files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: SHA256SUMS
+          merge-multiple: true
+          path: files
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd files && sha256sum --check SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag \
+            --title "FreePhoenix $GITHUB_REF_NAME" --generate-notes

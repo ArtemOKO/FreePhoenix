@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>FreePhoenix</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2d2033"/>
+      <stop offset="1" stop-color="#17141a"/>
+    </linearGradient>
+    <linearGradient id="ember" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc24b"/>
+      <stop offset=".5" stop-color="#ff7a3d"/>
+      <stop offset="1" stop-color="#d93a4a"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M256 16 464 136V376L256 496 48 376V136Z" stroke="#17141a" stroke-width="24" stroke-linejoin="round"/>
+  <g fill="url(#ember)">
+    <path d="M240 226C196 216 132 178 104 122 98 206 138 278 222 300 232 280 238 254 240 226Z"/>
+    <path d="M272 226C316 216 380 178 408 122 414 206 374 278 290 300 280 280 274 254 272 226Z"/>
+    <path d="M256 118C284 140 290 168 278 196 296 250 300 316 256 426 212 316 216 250 234 196 226 172 232 150 218 140 236 140 248 132 256 118Z"/>
+    <path d="M206 318C190 350 186 378 198 412 214 398 224 382 230 364 220 350 212 336 206 318Z"/>
+    <path d="M306 318C322 350 326 378 314 412 298 398 288 382 282 364 292 350 300 336 306 318Z"/>
+  </g>
+  <circle cx="258" cy="168" r="8" fill="#17141a"/>
+</svg>

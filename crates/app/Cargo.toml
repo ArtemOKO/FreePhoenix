@@ -1,0 +1,31 @@
+[package]
+name = "freephoenix"
+description = "FreePhoenix, an unofficial native Discord client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+freephoenix-platform.workspace = true
+freephoenix-ui.workspace = true
+gpui-kit.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+
+[target."cfg(target_os = \"linux\")".dependencies]
+image.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[[bin]]
+name = "freephoenix"
+path = "src/main.rs"

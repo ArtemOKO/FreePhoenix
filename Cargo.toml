@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ArtemOKO/FreePhoenix"
+authors = ["FreePhoenix contributors"]
+publish = false
+
+[workspace.dependencies]
+freephoenix-platform = { path = "crates/platform" }
+freephoenix-ui = { path = "crates/ui" }
+
+# GPUI is pre-1.0 and gpui-kit pins a matching GPUI release, so this version is
+# exact on purpose: upgrade it deliberately, in its own commit.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+
+dirs = "7.0.0"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+libc = "0.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tracing = "0.1.45"
+tracing-appender = "0.2.6"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console"] }
+winresource = "0.1.34"
+zeroize = "1.9.2"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

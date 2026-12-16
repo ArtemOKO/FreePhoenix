@@ -1,0 +1,9 @@
+#!/bin/sh
+# Libraries of the system win: a bundled copy may be too old for the graphics
+# driver. The bundled ones help only where the system has none.
+here=$(dirname "$(readlink -f "$0")")
+bin=$here/usr/bin/freephoenix
+if ldd "$bin" 2>/dev/null | grep -q 'not found'; then
+    export LD_LIBRARY_PATH="$here/usr/lib/fallback${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+exec "$bin" "$@"

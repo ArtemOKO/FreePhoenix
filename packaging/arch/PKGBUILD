@@ -1,0 +1,53 @@
+# Maintainer: FreePhoenix contributors
+# Build with packaging/arch/build.sh: it packs the current commit as the source.
+
+pkgname=freephoenix
+pkgver=0.0.1
+pkgrel=1
+pkgdesc='Unofficial native Discord client, not affiliated with Discord'
+arch=('x86_64')
+url='https://github.com/ArtemOKO/FreePhoenix'
+license=('MIT OR Apache-2.0')
+# The last two are loaded at run time, so namcap cannot see them.
+depends=('glibc' 'hicolor-icon-theme' 'libgcc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
+         'vulkan-icd-loader' 'wayland')
+makedepends=('cargo' 'fontconfig')
+optdepends=('vulkan-driver: GPU rendering'
+            'xdg-desktop-portal: system theme and file dialogs')
+# makepkg's LTO flags break the C and assembly code of the ring crate. Cargo
+# does its own LTO and strips the binary.
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  # Keep build folders, which may contain a user name, out of the binary.
+  RUSTFLAGS+=" --remap-path-prefix=$srcdir=/build"
+  RUSTFLAGS+=" --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+  export RUSTFLAGS
+  cargo build --frozen --release --package freephoenix
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  [[ $(target/release/freephoenix --version) == "freephoenix $pkgver" ]]
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  local id=io.github.artemoko.FreePhoenix
+  install -Dm755 target/release/freephoenix "$pkgdir/usr/bin/freephoenix"
+  install -Dm644 "packaging/linux/$id.desktop" -t "$pkgdir/usr/share/applications"
+  install -Dm644 "packaging/linux/$id.metainfo.xml" -t "$pkgdir/usr/share/metainfo"
+  install -Dm644 assets/icon/freephoenix.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/$id.svg"
+  install -Dm644 assets/icon/freephoenix-256.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/$id.png"
+  install -Dm644 LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt -t "$pkgdir/usr/share/licenses/$pkgname"
+}
