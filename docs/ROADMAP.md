@@ -58,7 +58,10 @@ Limits to know about:
 - [ ] Sending files: written, checked only by tests. The system window to choose
   files, pasting and dropping still have to be tried by hand
 - [ ] Pictures and files with a real bot, on Linux and on Windows 10
-- [ ] Reactions, emoji, stickers, typing indicator
+- [x] Reactions, emoji of fonts and of the server with a list to choose from,
+  stickers, typing indicator (checked in the demo on Linux; choosing a reaction
+  from the list only by a test)
+- [ ] The same with a real bot, on Linux and on Windows 10
 - [ ] Choosing a person, role or channel while writing a mention
 - [ ] Threads and forums
 - [ ] Scrolling measured again with pictures on a computer that does nothing else
@@ -76,8 +79,16 @@ request first. Decoded pictures stay in memory up to 64 MB. `api::Files` asks on
 Discord's own servers, without the token, and follows no redirects: another site
 would learn the user's network address.
 
+Emoji of servers: the text keeps a place of two wide spaces, and the picture is
+painted over it (`ui::rich_text`). Who is writing is kept by the view for ten
+seconds and never stored; our own writing is reported at most every eight seconds.
+
 Limits to know about:
 
+- The list offers only the emoji of the open server. Their animations and the ones
+  of stickers do not move, and stickers in the Lottie format show only their name.
+- Emoji are found by their English names only.
+- Reactions do not say who reacted. Stickers cannot be sent yet.
 - A click on a reply works only if the original is already loaded.
 - Discord sends user names, not display names, with mentions, so a person without
   a name of their own on the server is shown by user name.
@@ -111,6 +122,10 @@ Limits to know about:
 - GPUI 0.3.0 takes no bold letters out of a variable font on Linux. Adwaita Sans is
   one, so `theme::choose_font` looks for an installed font with a bold file. If
   there is none, bold text looks like the rest.
+- GPUI 0.3.0 does not accept a font without the letter "m" as the main one on
+  Linux, and Noto Color Emoji has none. Emoji that DejaVu Sans or another text font
+  also has, such as the heart, are therefore black and white. Those fonts come with
+  many systems, so this needs a change in GPUI.
 - GPUI logs two font warnings at start on Linux. They are harmless.
 - GPUI 0.3.0 cannot take pictures of its windows on Linux, so the `gpui-kit`
   driver can click and type there but not make screenshots.
