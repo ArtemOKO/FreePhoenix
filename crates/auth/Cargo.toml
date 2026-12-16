@@ -13,4 +13,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+freephoenix-api.workspace = true
+keyring.workspace = true
+thiserror.workspace = true
 zeroize.workspace = true

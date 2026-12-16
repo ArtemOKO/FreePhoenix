@@ -10,12 +10,19 @@ use zeroize::Zeroizing;
 pub struct SecretToken(Zeroizing<String>);
 
 impl SecretToken {
-    /// Wraps a token typed by the user. Returns `None` if nothing is left
-    /// after trimming surrounding whitespace.
+    /// Wraps a token typed by the user. Surrounding whitespace and the `Bot `
+    /// prefix from documentation examples are dropped.
+    ///
+    /// Returns `None` if the rest is empty or has characters that no token
+    /// has, such as a space or a line break in the middle.
     pub fn new(value: String) -> Option<Self> {
         let value = Zeroizing::new(value);
-        let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| Self(Zeroizing::new(trimmed.to_owned())))
+        let token = value.trim();
+        let token = token.strip_prefix("Bot ").unwrap_or(token).trim_start();
+        // "Bot" alone is the prefix without a token.
+        let valid =
+            !matches!(token, "" | "Bot") && token.bytes().all(|byte| byte.is_ascii_graphic());
+        valid.then(|| Self(Zeroizing::new(token.to_owned())))
     }
 
     /// The token itself. Pass it straight to the request or the keyring and
@@ -43,9 +50,21 @@ mod tests {
     }
 
     #[test]
-    fn trims_input_and_rejects_empty() {
-        let token = SecretToken::new("  not-a-real-token\n".into()).unwrap();
-        assert_eq!(token.expose(), "not-a-real-token");
-        assert!(SecretToken::new(" \n\t".into()).is_none());
+    fn cleans_typed_input() {
+        for text in [
+            "not-a-real-token",
+            "  not-a-real-token\n",
+            "Bot not-a-real-token",
+        ] {
+            let token = SecretToken::new(text.into()).unwrap();
+            assert_eq!(token.expose(), "not-a-real-token");
+        }
+    }
+
+    #[test]
+    fn rejects_text_that_is_not_a_token() {
+        for text in ["", " \n\t", "Bot ", "two words", "line\nbreak", "токен"] {
+            assert!(SecretToken::new(text.into()).is_none(), "{text:?}");
+        }
     }
 }
