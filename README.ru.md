@@ -88,8 +88,8 @@ chmod +x FreePhoenix-<версия>-x86_64.AppImage
 
 | Система | Что ещё нужно |
 | --- | --- |
-| Arch | `base-devel libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader` |
-| Ubuntu 22.04+ | `build-essential pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev` |
+| Arch | `base-devel fontconfig libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader` |
+| Ubuntu 22.04+ | `build-essential pkg-config libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev` |
 | Windows | Visual Studio Build Tools с компонентами C++ и Windows SDK |
 
 ```sh

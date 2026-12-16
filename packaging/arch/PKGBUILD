@@ -11,7 +11,7 @@ license=('MIT OR Apache-2.0')
 # The last two are loaded at run time, so namcap cannot see them.
 depends=('glibc' 'hicolor-icon-theme' 'libgcc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
          'vulkan-icd-loader' 'wayland')
-makedepends=('cargo')
+makedepends=('cargo' 'fontconfig')
 optdepends=('vulkan-driver: GPU rendering'
             'xdg-desktop-portal: system theme and file dialogs')
 # makepkg's LTO flags break the C and assembly code of the ring crate. Cargo

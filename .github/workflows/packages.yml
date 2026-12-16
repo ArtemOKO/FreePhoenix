@@ -119,7 +119,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates curl desktop-file-utils file git pkg-config \
-            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
         run: |
