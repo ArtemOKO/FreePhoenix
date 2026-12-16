@@ -1,12 +1,28 @@
 use std::{error::Error, fs, io, panic, path::Path};
 
+use tracing::{Level, Metadata};
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{
+    EnvFilter, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt,
+};
 
 const FILTER_VARIABLE: &str = "FREEPHOENIX_LOG";
 
 /// Our own messages from `info`, libraries from `warn`.
 const DEFAULT_FILTER: &str = "warn,freephoenix=info";
+
+/// Crates whose detailed messages have no secrets. The others, such as the HTTP
+/// and D-Bus libraries, can print headers and data with the token in them.
+const DETAILED: [&str; 4] = ["freephoenix", "gpui", "twilight_gateway", "twilight_http"];
+
+/// Applies on top of any filter that the user sets.
+fn is_safe(metadata: &Metadata<'_>) -> bool {
+    is_safe_at(metadata.target(), *metadata.level())
+}
+
+fn is_safe_at(target: &str, level: Level) -> bool {
+    level <= Level::INFO || DETAILED.iter().any(|name| target.starts_with(name))
+}
 
 /// Logs to the terminal and to a file that a worker thread writes, so logging
 /// never makes the interface wait for the disk.
@@ -33,6 +49,7 @@ pub fn init(folder: &Path) -> Option<WorkerGuard> {
     };
     tracing_subscriber::registry()
         .with(filter)
+        .with(filter_fn(is_safe))
         .with(tracing_subscriber::fmt::layer().with_writer(io::stderr))
         .with(file_layer)
         .init();
@@ -56,5 +73,25 @@ pub fn print_error(error: &dyn Error) {
     while let Some(cause) = source {
         eprintln!("  caused by: {cause}");
         source = cause.source();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn details_of_libraries_never_reach_the_log() {
+        for target in [
+            "hyper::proto::h1",
+            "h2::client",
+            "rustls",
+            "zbus::connection",
+        ] {
+            assert!(!is_safe_at(target, Level::DEBUG), "{target}");
+            assert!(!is_safe_at(target, Level::TRACE), "{target}");
+            assert!(is_safe_at(target, Level::WARN), "{target}");
+        }
+        assert!(is_safe_at("freephoenix_app::core", Level::TRACE));
     }
 }

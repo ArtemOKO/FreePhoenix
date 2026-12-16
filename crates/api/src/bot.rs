@@ -7,6 +7,7 @@ use futures_util::{FutureExt, future::BoxFuture};
 use tokio::sync::mpsc;
 use twilight_gateway::{
     ConfigBuilder, EventTypeFlags, Intents, Shard, ShardId, ShardState, StreamExt as _,
+    error::ReceiveMessageErrorType,
 };
 use twilight_http::Client;
 use twilight_model::gateway::{CloseCode, event::Event as RawEvent};
@@ -166,8 +167,14 @@ async fn run_gateway(
             }
             Some(Ok(event)) => convert::event(event, me.id),
             Some(Err(error)) => {
-                // Only the kind: the source can quote the received data.
-                tracing::warn!("gateway error: {:?}", error.kind());
+                // The error itself can contain messages, so it stays out of the log.
+                let reason = match error.kind() {
+                    ReceiveMessageErrorType::Compression => "cannot decompress an event",
+                    ReceiveMessageErrorType::Deserializing { .. } => "unknown event format",
+                    ReceiveMessageErrorType::Reconnect => "cannot reconnect",
+                    _ => "unknown",
+                };
+                tracing::warn!(reason, "gateway error");
                 None
             }
             None => {
