@@ -1,4 +1,71 @@
-//! Discord REST and gateway access: rate limits, resume and reconnect.
+//! Discord REST and gateway access.
 //!
-//! Empty until stage 1, see `docs/ROADMAP.md`. This crate must not depend on
-//! the UI.
+//! The rest of the client talks to the [`Rest`] trait and reads [`Update`]s,
+//! so another way to connect can be added without changing it. The only one so
+//! far is [`bot::connect`], on top of twilight, which takes care of the rate
+//! limits, heartbeats and resuming. This crate must not depend on the UI.
+
+pub mod bot;
+mod convert;
+mod error;
+#[cfg(feature = "mock")]
+pub mod mock;
+
+use std::sync::Arc;
+
+use freephoenix_model::{ChannelId, Event, Message, MessageId, User};
+use futures_util::future::BoxFuture;
+use tokio::sync::mpsc;
+
+pub use error::ApiError;
+
+/// The most messages that Discord returns at once.
+pub const MAX_PAGE: u16 = 100;
+
+/// The longest message, in characters, for accounts without Nitro.
+pub const MAX_MESSAGE_CHARS: usize = 2000;
+
+/// Requests to Discord.
+pub trait Rest: Send + Sync {
+    /// Messages sent before the given one, or the newest ones. The oldest
+    /// message comes first. At most [`MAX_PAGE`].
+    fn messages(
+        &self,
+        channel: ChannelId,
+        before: Option<MessageId>,
+        limit: u16,
+    ) -> BoxFuture<'_, Result<Vec<Message>, ApiError>>;
+
+    /// Sends a text message and returns it as Discord stored it.
+    fn send_message(
+        &self,
+        channel: ChannelId,
+        content: String,
+    ) -> BoxFuture<'_, Result<Message, ApiError>>;
+}
+
+/// A signed-in account. Dropping it closes the connection.
+pub struct Session {
+    pub me: User,
+    pub rest: Arc<dyn Rest>,
+    pub updates: mpsc::Receiver<Update>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    Event(Event),
+    /// The bot may not read message texts: the Message Content Intent is off in
+    /// the Discord Developer Portal. The connection goes on without it.
+    MessageContentDenied,
+    /// The connection ended for good. Nothing follows.
+    Closed(ApiError),
+}
+
+/// Other addresses for Discord, for tests.
+#[derive(Clone, Debug, Default)]
+pub struct Endpoints {
+    /// Host and port of an HTTP server without TLS.
+    pub rest: Option<String>,
+    /// Full address that starts with `ws://`.
+    pub gateway: Option<String>,
+}

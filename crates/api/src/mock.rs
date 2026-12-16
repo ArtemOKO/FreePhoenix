@@ -1,0 +1,589 @@
+//! A fake Discord on the local computer: just enough REST and gateway for the
+//! client, with state that tests can change.
+
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use axum::{
+    Json, Router,
+    extract::{
+        Path, Query, State, WebSocketUpgrade,
+        ws::{CloseFrame, Message as Frame, WebSocket},
+    },
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
+
+use crate::Endpoints;
+
+/// The only token the fake server accepts.
+pub const TOKEN: &str = "mock-token-for-tests";
+
+pub const BOT_ID: u64 = 1_000;
+const MESSAGE_CONTENT_INTENT: u64 = 1 << 15;
+
+/// 2026-01-01 as the creation time of an identifier.
+const FIRST_MESSAGE_ID: u64 = (1_767_225_600_000 - 1_420_070_400_000) << 22;
+const MILLISECOND: u64 = 1 << 22;
+
+/// Stops serving when dropped.
+pub struct MockDiscord {
+    shared: Arc<Shared>,
+    address: String,
+    server: JoinHandle<()>,
+}
+
+struct Shared {
+    state: Mutex<MockState>,
+    /// Grows with every event, to wake the connections.
+    event_count: watch::Sender<usize>,
+    /// Changes when all connections must drop.
+    generation: watch::Sender<u64>,
+    next_message: AtomicU64,
+}
+
+#[derive(Default)]
+struct MockState {
+    guilds: Vec<Value>,
+    messages: HashMap<u64, Vec<Value>>,
+    /// Everything sent since the start. The index is the sequence number minus
+    /// one, so a resumed connection continues from any point.
+    events: Vec<(String, Value)>,
+    log: Vec<String>,
+    deny_message_content: bool,
+    refuse_resume: bool,
+    fail_sending: bool,
+    offline: bool,
+}
+
+impl MockDiscord {
+    pub async fn start() -> io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?.to_string();
+        let shared = Arc::new(Shared {
+            state: Mutex::default(),
+            event_count: watch::Sender::new(0),
+            generation: watch::Sender::new(0),
+            next_message: AtomicU64::new(FIRST_MESSAGE_ID),
+        });
+        let router = Router::new()
+            .route("/", get(gateway))
+            .route("/api/v10/users/@me", get(current_user))
+            .route(
+                "/api/v10/channels/{channel}/messages",
+                get(list_messages).post(create_message),
+            )
+            .with_state((shared.clone(), address.clone()));
+        let server = tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, router).await {
+                tracing::error!(%error, "the mock server stopped");
+            }
+        });
+        Ok(Self {
+            shared,
+            address,
+            server,
+        })
+    }
+
+    pub fn endpoints(&self) -> Endpoints {
+        Endpoints {
+            rest: Some(self.address.clone()),
+            gateway: Some(format!("ws://{}", self.address)),
+        }
+    }
+
+    /// Adds a server that every new session gets. See [`guild`].
+    pub fn add_guild(&self, guild: Value) {
+        self.shared.state().guilds.push(guild);
+    }
+
+    /// Puts old messages into a channel without an event.
+    pub fn add_history(
+        &self,
+        channel: u64,
+        author: &Value,
+        texts: impl IntoIterator<Item = String>,
+    ) {
+        for text in texts {
+            let message = self.shared.new_message(channel, author, &text);
+            self.shared
+                .state()
+                .messages
+                .entry(channel)
+                .or_default()
+                .push(message);
+        }
+    }
+
+    /// Another person writes a message. Returns its identifier.
+    pub fn post(&self, channel: u64, author: &Value, text: &str) -> u64 {
+        let message = self.shared.new_message(channel, author, text);
+        let id = number(&message["id"]);
+        self.shared.store_message(channel, message);
+        id
+    }
+
+    /// Sends any event to all connections.
+    pub fn dispatch(&self, name: &str, data: Value) {
+        self.shared.dispatch(name, data);
+    }
+
+    /// Cuts all connections without a goodbye.
+    pub fn drop_connections(&self) {
+        self.shared.generation.send_modify(|it| *it += 1);
+    }
+
+    /// Closes connections that ask for message texts, as Discord does while
+    /// the Message Content Intent is off.
+    pub fn deny_message_content(&self) {
+        self.shared.state().deny_message_content = true;
+    }
+
+    /// While offline the gateway cuts its connections and takes no new ones.
+    pub fn set_offline(&self, offline: bool) {
+        self.shared.state().offline = offline;
+        if offline {
+            self.drop_connections();
+        }
+    }
+
+    /// Makes every reconnect start a new session.
+    pub fn refuse_resume(&self) {
+        self.shared.state().refuse_resume = true;
+    }
+
+    /// Answers the next attempts to send with "Missing Permissions".
+    pub fn fail_sending(&self, fail: bool) {
+        self.shared.state().fail_sending = fail;
+    }
+
+    /// What clients asked for, in order: `identify`, `resume`, `GET ...`.
+    pub fn log(&self) -> Vec<String> {
+        self.shared.state().log.clone()
+    }
+}
+
+impl Drop for MockDiscord {
+    fn drop(&mut self) {
+        self.server.abort();
+        self.drop_connections();
+    }
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, MockState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn dispatch(&self, name: &str, data: Value) {
+        self.state().events.push((name.to_owned(), data));
+        self.event_count.send_modify(|it| *it += 1);
+    }
+
+    fn new_message(&self, channel: u64, author: &Value, text: &str) -> Value {
+        // One message a minute, like a calm conversation.
+        let id = self
+            .next_message
+            .fetch_add(60_000 * MILLISECOND, Ordering::Relaxed);
+        message(id, channel, author, text)
+    }
+
+    fn store_message(&self, channel: u64, message: Value) {
+        self.state()
+            .messages
+            .entry(channel)
+            .or_default()
+            .push(message.clone());
+        self.dispatch("MESSAGE_CREATE", message);
+    }
+}
+
+type AppState = State<(Arc<Shared>, String)>;
+
+fn refuse(status: StatusCode, code: u64, message: &str) -> Response {
+    (status, Json(json!({ "code": code, "message": message }))).into_response()
+}
+
+fn authorized(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .is_some_and(|it| it.as_bytes() == format!("Bot {TOKEN}").as_bytes())
+}
+
+async fn current_user(State((shared, _)): AppState, headers: HeaderMap) -> Response {
+    shared.state().log.push("GET me".to_owned());
+    if !authorized(&headers) {
+        return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+    }
+    Json(bot()).into_response()
+}
+
+async fn list_messages(
+    State((shared, _)): AppState,
+    Path(channel): Path<u64>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let parameter = |name: &str| query.get(name).and_then(|it| it.parse::<u64>().ok());
+    let mut state = shared.state();
+    state.log.push(match parameter("before") {
+        Some(before) => format!("GET messages {channel} before {before}"),
+        None => format!("GET messages {channel}"),
+    });
+    if !authorized(&headers) {
+        return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+    }
+    let before = parameter("before").unwrap_or(u64::MAX);
+    let limit = parameter("limit").unwrap_or(50) as usize;
+    let page: Vec<Value> = state
+        .messages
+        .get(&channel)
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter(|message| number(&message["id"]) < before)
+        .take(limit)
+        .cloned()
+        .collect();
+    Json(page).into_response()
+}
+
+async fn create_message(
+    State((shared, _)): AppState,
+    Path(channel): Path<u64>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    shared.state().log.push(format!("POST messages {channel}"));
+    if !authorized(&headers) {
+        return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+    }
+    if shared.state().fail_sending {
+        return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
+    }
+    let text = body["content"].as_str().unwrap_or_default();
+    let message = shared.new_message(channel, &bot(), text);
+    shared.store_message(channel, message.clone());
+    Json(message).into_response()
+}
+
+async fn gateway(
+    State((shared, address)): AppState,
+    Query(query): Query<HashMap<String, String>>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if shared.state().offline {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let compressed = query.get("compress").is_some_and(|it| it == "zstd-stream");
+    upgrade.on_upgrade(move |socket| async move {
+        // An error means that the client is gone.
+        let _ = serve_gateway(socket, shared, address, compressed).await;
+    })
+}
+
+/// One compression context for the whole connection, flushed after every
+/// message, as Discord does it.
+struct Writer {
+    socket: WebSocket,
+    encoder: Option<zstd::stream::write::Encoder<'static, Vec<u8>>>,
+}
+
+impl Writer {
+    async fn send(&mut self, value: Value) -> io::Result<()> {
+        let text = value.to_string();
+        let frame = match &mut self.encoder {
+            Some(encoder) => {
+                encoder.write_all(text.as_bytes())?;
+                encoder.flush()?;
+                Frame::Binary(std::mem::take(encoder.get_mut()).into())
+            }
+            None => Frame::Text(text.into()),
+        };
+        self.socket.send(frame).await.map_err(io::Error::other)
+    }
+
+    async fn close(&mut self, code: u16) -> io::Result<()> {
+        let frame = CloseFrame {
+            code,
+            reason: "".into(),
+        };
+        self.socket
+            .send(Frame::Close(Some(frame)))
+            .await
+            .map_err(io::Error::other)
+    }
+}
+
+async fn serve_gateway(
+    socket: WebSocket,
+    shared: Arc<Shared>,
+    address: String,
+    compressed: bool,
+) -> io::Result<()> {
+    let mut generation = shared.generation.subscribe();
+    let mut events = shared.event_count.subscribe();
+    let encoder = match compressed {
+        true => Some(zstd::stream::write::Encoder::new(Vec::new(), 3)?),
+        false => None,
+    };
+    let mut writer = Writer { socket, encoder };
+    writer
+        .send(json!({ "op": 10, "d": { "heartbeat_interval": 41_250 }, "s": null, "t": null }))
+        .await?;
+
+    // Number of events this connection has got, once it has a session.
+    let mut position: Option<usize> = None;
+    loop {
+        if let Some(sent) = position {
+            let waiting: Vec<_> = shared.state().events[sent..].to_vec();
+            for (index, (name, data)) in waiting.into_iter().enumerate() {
+                writer
+                    .send(json!({ "op": 0, "t": name, "s": sent + index + 1, "d": data }))
+                    .await?;
+                position = Some(sent + index + 1);
+            }
+        }
+        let frame = tokio::select! {
+            // A cut comes first: events after it belong to the next connection.
+            biased;
+            _ = generation.changed() => return Ok(()),
+            _ = events.changed() => continue,
+            frame = writer.socket.recv() => frame,
+        };
+        let Some(Ok(frame)) = frame else {
+            return Ok(());
+        };
+        let Ok(text) = frame.to_text() else { continue };
+        let Ok(command) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
+        let data = &command["d"];
+        match command["op"].as_u64() {
+            Some(1) => {
+                writer
+                    .send(json!({ "op": 11, "d": null, "s": null, "t": null }))
+                    .await?;
+            }
+            Some(2) => {
+                let intents = data["intents"].as_u64().unwrap_or_default();
+                let deny = {
+                    let mut state = shared.state();
+                    state.log.push("identify".to_owned());
+                    state.deny_message_content && intents & MESSAGE_CONTENT_INTENT != 0
+                };
+                if data["token"] != format!("Bot {TOKEN}") {
+                    return writer.close(4004).await;
+                }
+                if deny {
+                    return writer.close(4014).await;
+                }
+                position = Some(start_session(&shared, &address));
+            }
+            Some(6) => {
+                let refused = {
+                    let mut state = shared.state();
+                    state.log.push("resume".to_owned());
+                    state.refuse_resume
+                };
+                if refused {
+                    writer
+                        .send(json!({ "op": 9, "d": false, "s": null, "t": null }))
+                        .await?;
+                } else {
+                    position = data["seq"].as_u64().map(|it| it as usize);
+                    let sequence = shared.state().events.len();
+                    writer
+                        .send(json!({ "op": 0, "t": "RESUMED", "s": sequence, "d": {} }))
+                        .await?;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Queues the first events of a session and returns where it starts.
+fn start_session(shared: &Shared, address: &str) -> usize {
+    let mut state = shared.state();
+    let start = state.events.len();
+    let guilds = state.guilds.clone();
+    let ready = json!({
+        "v": 10,
+        "user": bot(),
+        "guilds": guilds
+            .iter()
+            .map(|guild| json!({ "id": guild["id"], "unavailable": true }))
+            .collect::<Vec<_>>(),
+        "session_id": "mock-session",
+        "resume_gateway_url": format!("ws://{address}"),
+        "shard": [0, 1],
+        "application": { "id": BOT_ID.to_string(), "flags": 0 },
+    });
+    state.events.push(("READY".to_owned(), ready));
+    for guild in guilds {
+        state.events.push(("GUILD_CREATE".to_owned(), guild));
+    }
+    start
+}
+
+fn number(value: &Value) -> u64 {
+    value
+        .as_str()
+        .and_then(|it| it.parse().ok())
+        .unwrap_or_default()
+}
+
+/// The account behind [`TOKEN`].
+pub fn bot() -> Value {
+    let mut bot = person(BOT_ID, "phoenix-bot", "Phoenix Bot");
+    bot["bot"] = json!(true);
+    bot["mfa_enabled"] = json!(false);
+    bot["verified"] = json!(true);
+    bot
+}
+
+pub fn person(id: u64, name: &str, display_name: &str) -> Value {
+    json!({
+        "id": id.to_string(),
+        "username": name,
+        "global_name": display_name,
+        "discriminator": "0",
+        "avatar": null,
+    })
+}
+
+pub fn message(id: u64, channel: u64, author: &Value, text: &str) -> Value {
+    let milliseconds = (id >> 22) + 1_420_070_400_000;
+    json!({
+        "id": id.to_string(),
+        "channel_id": channel.to_string(),
+        "author": author,
+        "content": text,
+        "timestamp": timestamp(milliseconds),
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": false,
+        "type": 0,
+    })
+}
+
+/// ISO 8601 in UTC. The date part is the well-known conversion from days to
+/// a civil date.
+fn timestamp(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1000;
+    let days = seconds / 86_400 + 719_468;
+    let era = days / 146_097;
+    let day_of_era = days % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}000+00:00",
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60,
+        milliseconds % 1000,
+    )
+}
+
+/// `kind` is Discord's number: 0 text, 2 voice, 4 category, 5 announcement,
+/// 15 forum.
+pub fn channel(id: u64, kind: u8, name: &str, position: i32, parent: Option<u64>) -> Value {
+    json!({
+        "id": id.to_string(),
+        "type": kind,
+        "name": name,
+        "position": position,
+        "parent_id": parent.map(|id| id.to_string()),
+        "permission_overwrites": [],
+    })
+}
+
+/// A server where everyone may read and write and the bot has no extra roles.
+pub fn guild(id: u64, name: &str, channels: Vec<Value>) -> Value {
+    // View channels, send messages, read history.
+    let permissions = (1_u64 << 10) | (1 << 11) | (1 << 16);
+    json!({
+        "id": id.to_string(),
+        "name": name,
+        "icon": null,
+        "splash": null,
+        "discovery_splash": null,
+        "owner_id": "2000",
+        "afk_channel_id": null,
+        "afk_timeout": 300,
+        "verification_level": 0,
+        "default_message_notifications": 0,
+        "explicit_content_filter": 0,
+        "roles": [{
+            "id": id.to_string(),
+            "name": "@everyone",
+            "color": 0,
+            "colors": { "primary_color": 0, "secondary_color": null, "tertiary_color": null },
+            "hoist": false,
+            "position": 0,
+            "permissions": permissions.to_string(),
+            "managed": false,
+            "mentionable": false,
+            "flags": 0,
+        }],
+        "emojis": [],
+        "features": [],
+        "mfa_level": 0,
+        "application_id": null,
+        "system_channel_id": null,
+        "system_channel_flags": 0,
+        "rules_channel_id": null,
+        "vanity_url_code": null,
+        "description": null,
+        "banner": null,
+        "premium_tier": 0,
+        "premium_progress_bar_enabled": false,
+        "preferred_locale": "en-US",
+        "public_updates_channel_id": null,
+        "nsfw_level": 0,
+        "joined_at": "2026-01-01T00:00:00.000000+00:00",
+        "large": false,
+        "unavailable": false,
+        "member_count": 3,
+        "members": [{
+            "user": bot(),
+            "roles": [],
+            "joined_at": "2026-01-01T00:00:00.000000+00:00",
+            "deaf": false,
+            "mute": false,
+            "flags": 0,
+        }],
+        "channels": channels,
+        "threads": [],
+        "presences": [],
+        "voice_states": [],
+        "stage_instances": [],
+        "guild_scheduled_events": [],
+        "stickers": [],
+    })
+}
