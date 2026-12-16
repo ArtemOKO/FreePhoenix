@@ -7,6 +7,7 @@ mod channel;
 mod event;
 mod guild;
 mod id;
+pub mod markup;
 mod message;
 mod permissions;
 mod snowflake;
