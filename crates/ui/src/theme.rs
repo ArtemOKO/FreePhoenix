@@ -4,8 +4,8 @@
 
 use gpui_kit::{
     App, Global, Hsla, Pixels,
-    component::{Theme, ThemeMode},
-    px, rgb, rgba,
+    component::{ActiveTheme, Theme, ThemeMode},
+    font, px, rgb, rgba,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,6 +146,37 @@ impl Tokens {
                 message_estimate: px(56.),
             },
         }
+    }
+}
+
+/// Fonts to take when the one of the system has no bold letters.
+const FONTS_WITH_BOLD: [&str; 5] = [
+    "IBM Plex Sans",
+    "Noto Sans",
+    "Open Sans",
+    "Liberation Sans",
+    "DejaVu Sans",
+];
+
+/// GPUI 0.3.0 does not make bold letters out of a variable font on Linux, and
+/// that is what GNOME's Adwaita Sans is. Such a font is replaced with an
+/// installed one that has a bold file of its own.
+pub fn choose_font(cx: &mut App) {
+    let fonts = cx.text_system();
+    let has_bold = |family: &str| {
+        let font = font(family.to_owned());
+        fonts.resolve_font(&font) != fonts.resolve_font(&font.bold())
+    };
+    let current = cx.theme().font_family.clone();
+    if has_bold(&current) {
+        return;
+    }
+    let installed = fonts.all_font_names();
+    let better = FONTS_WITH_BOLD
+        .into_iter()
+        .find(|family| installed.iter().any(|it| it == family) && has_bold(family));
+    if let Some(family) = better {
+        Theme::update(cx, |theme| theme.font_family = family.into());
     }
 }
 

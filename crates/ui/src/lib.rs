@@ -25,4 +25,5 @@ use gpui_kit::App;
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     theme::apply(theme::Tokens::dark(), cx);
+    theme::choose_font(cx);
 }
