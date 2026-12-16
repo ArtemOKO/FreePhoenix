@@ -1,0 +1,219 @@
+//! The core with everything except the window, against the fake Discord.
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use freephoenix_api::mock::{self, MockDiscord};
+use freephoenix_app::core::{Core, Options};
+use freephoenix_auth::{BotSignIn, MemoryStore, SecretToken, TokenStore};
+use freephoenix_model::{ChannelId, Connection, Event};
+use freephoenix_store::{State, Timeline};
+use freephoenix_ui::{Bridge, Command, Update};
+use tokio::time::timeout;
+
+const CHANNEL: u64 = 20;
+
+fn channel() -> ChannelId {
+    ChannelId::new(CHANNEL).unwrap()
+}
+
+async fn server() -> MockDiscord {
+    let server = MockDiscord::start().await.unwrap();
+    server.add_guild(mock::guild(
+        10,
+        "Test server",
+        vec![mock::channel(CHANNEL, 0, "general", 0, None)],
+    ));
+    let anna = mock::person(2, "anna", "Anna");
+    server.add_history(CHANNEL, &anna, (0..80).map(|index| format!("old {index}")));
+    server
+}
+
+fn start(server: &MockDiscord, tokens: &Arc<MemoryStore>, directory: &Path) -> (Core, Bridge) {
+    Core::start(Options {
+        sign_in: BotSignIn {
+            endpoints: server.endpoints(),
+        },
+        tokens: tokens.clone(),
+        cache_directory: directory.to_owned(),
+    })
+    .unwrap()
+}
+
+fn sign_in(bridge: &Bridge, token: &str, remember: bool) {
+    let token = SecretToken::new(token.to_owned()).unwrap();
+    bridge
+        .commands
+        .try_send(Command::SignIn { token, remember })
+        .unwrap();
+}
+
+async fn wait_for<T>(bridge: &Bridge, mut pick: impl FnMut(Update) -> Option<T>) -> T {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(found) = pick(bridge.updates.recv().await.unwrap()) {
+                return found;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no such update in time"))
+}
+
+async fn wait_for_guild(bridge: &Bridge) {
+    wait_for(bridge, |update| {
+        matches!(update, Update::Event(Event::GuildAvailable(_))).then_some(())
+    })
+    .await;
+}
+
+async fn signed_out_reason(bridge: &Bridge) -> Option<String> {
+    wait_for(bridge, |update| match update {
+        Update::SignedOut { reason } => Some(reason),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn signs_in_loads_and_sends() {
+    let (server, directory) = (server().await, tempfile::tempdir().unwrap());
+    let tokens = Arc::new(MemoryStore::default());
+    let (core, bridge) = start(&server, &tokens, directory.path());
+    assert_eq!(signed_out_reason(&bridge).await, None);
+
+    sign_in(&bridge, mock::TOKEN, true);
+    wait_for_guild(&bridge).await;
+
+    let mut timeline = Timeline::default();
+    timeline.start_loading_newest();
+    let send = |command| bridge.commands.try_send(command).unwrap();
+    send(Command::LoadNewest(channel()));
+    let page = wait_for(&bridge, |update| match update {
+        Update::Newest { result, .. } => Some(result.unwrap()),
+        _ => None,
+    })
+    .await;
+    assert!(page.has_older);
+    assert_eq!(page.messages.last().unwrap().content, "old 79");
+    timeline.newest_loaded(page.messages, page.has_older);
+
+    send(Command::LoadOlder {
+        channel: channel(),
+        before: timeline.start_loading_older().unwrap(),
+    });
+    let page = wait_for(&bridge, |update| match update {
+        Update::Older { result, .. } => Some(result.unwrap()),
+        _ => None,
+    })
+    .await;
+    assert!(!page.has_older);
+    assert_eq!(page.messages.len(), 30);
+
+    let (pending, _) = timeline.add_pending("hello".to_owned());
+    send(Command::Send {
+        channel: channel(),
+        pending,
+        content: "hello".to_owned(),
+    });
+    let sent = wait_for(&bridge, |update| match update {
+        Update::Sent { result, .. } => Some(result.unwrap()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(sent.content, "hello");
+
+    drop(bridge);
+    core.wait_until_stopped();
+    assert_eq!(tokens.load().unwrap().unwrap().expose(), mock::TOKEN);
+}
+
+#[tokio::test]
+async fn shows_the_last_run_while_offline_and_reconnects() {
+    let (server, directory) = (server().await, tempfile::tempdir().unwrap());
+    let tokens = Arc::new(MemoryStore::default());
+    {
+        let (core, bridge) = start(&server, &tokens, directory.path());
+        sign_in(&bridge, mock::TOKEN, true);
+        wait_for_guild(&bridge).await;
+        bridge
+            .commands
+            .try_send(Command::LoadNewest(channel()))
+            .unwrap();
+        wait_for(&bridge, |update| {
+            matches!(update, Update::Newest { .. }).then_some(())
+        })
+        .await;
+        drop(bridge);
+        core.wait_until_stopped();
+    }
+
+    // Nothing listens on this address.
+    let endpoints = freephoenix_api::Endpoints {
+        rest: Some("127.0.0.1:9".to_owned()),
+        gateway: Some("ws://127.0.0.1:9".to_owned()),
+    };
+    let (_core, bridge) = Core::start(Options {
+        sign_in: BotSignIn { endpoints },
+        tokens: tokens.clone(),
+        cache_directory: directory.path().to_owned(),
+    })
+    .unwrap();
+    let state = wait_for(&bridge, |update| match update {
+        Update::Restored { me, guilds } => Some(State::restore(me, guilds)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(state.guilds()[0].name, "Test server");
+    bridge
+        .commands
+        .try_send(Command::LoadNewest(channel()))
+        .unwrap();
+    let mut cached = None;
+    let mut reconnecting = false;
+    wait_for(&bridge, |update| {
+        match update {
+            Update::Cached { messages, .. } => cached = Some(messages),
+            Update::Event(Event::Connection(Connection::Reconnecting)) => reconnecting = true,
+            _ => {}
+        }
+        (cached.is_some() && reconnecting).then_some(())
+    })
+    .await;
+    assert_eq!(cached.unwrap().last().unwrap().content, "old 79");
+    assert!(tokens.load().unwrap().is_some(), "the token stays");
+}
+
+#[tokio::test]
+async fn refused_token_is_forgotten() {
+    let (server, directory) = (server().await, tempfile::tempdir().unwrap());
+    let tokens = Arc::new(MemoryStore::default());
+    tokens
+        .save(&SecretToken::new("revoked-token".to_owned()).unwrap())
+        .unwrap();
+    let (core, bridge) = start(&server, &tokens, directory.path());
+    let reason = signed_out_reason(&bridge).await.unwrap();
+    assert_eq!(reason, "Discord did not accept the token.");
+
+    sign_in(&bridge, "another-wrong-token", true);
+    assert!(signed_out_reason(&bridge).await.is_some());
+    drop(bridge);
+    core.wait_until_stopped();
+    assert!(tokens.load().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn signing_out_leaves_nothing_behind() {
+    let (server, directory) = (server().await, tempfile::tempdir().unwrap());
+    let tokens = Arc::new(MemoryStore::default());
+    let (core, bridge) = start(&server, &tokens, directory.path());
+    sign_in(&bridge, mock::TOKEN, true);
+    wait_for_guild(&bridge).await;
+    bridge.commands.try_send(Command::SignOut).unwrap();
+    assert_eq!(signed_out_reason(&bridge).await, None);
+    drop(bridge);
+    core.wait_until_stopped();
+
+    assert!(tokens.load().unwrap().is_none());
+    let cache = freephoenix_store::Cache::open(directory.path()).unwrap();
+    assert!(cache.load().unwrap().is_none());
+}

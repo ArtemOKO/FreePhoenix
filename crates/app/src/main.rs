@@ -4,15 +4,18 @@
 
 mod cli;
 mod logging;
-mod window;
 
-use std::{env, process::ExitCode, time::Instant};
+use std::{env, process::ExitCode, sync::Arc, time::Instant};
 
+use freephoenix_app::{
+    VERSION,
+    core::{Core, Options},
+    window,
+};
+use freephoenix_auth::{BotSignIn, KeyringStore, MemoryStore, SignIn, TokenStore};
 use freephoenix_platform::{AppPaths, attach_parent_console, exit_without_handlers};
 
 use crate::cli::Command;
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
     let started = Instant::now();
@@ -53,7 +56,29 @@ fn main() -> ExitCode {
     let log_guard = logging::init(&paths.logs);
     tracing::info!(version = VERSION, mode = ?paths.mode, "starting");
 
-    let success = window::run(started, smoke_test);
+    let sign_in = BotSignIn::default();
+    // The smoke test must neither wait for the keyring nor go online.
+    let tokens: Arc<dyn TokenStore> = if smoke_test {
+        Arc::new(MemoryStore::default())
+    } else {
+        Arc::new(KeyringStore::new(sign_in.id()))
+    };
+    let options = Options {
+        sign_in,
+        tokens,
+        cache_directory: paths.cache,
+    };
+    let (core, bridge) = match Core::start(options) {
+        Ok(started) => started,
+        Err(error) => {
+            tracing::error!(%error, "cannot start the network threads");
+            logging::print_error(&error);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let success = window::run(bridge, started, smoke_test);
+    core.wait_until_stopped();
     tracing::info!(success, "stopped");
     // Writes the rest of the log file.
     drop(log_guard);
