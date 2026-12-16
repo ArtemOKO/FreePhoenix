@@ -2,14 +2,14 @@
 
 use std::{sync::Arc, time::Duration};
 
-use freephoenix_model::{ChannelId, Connection, Event, Message, MessageId, User};
+use freephoenix_model::{ChannelId, Connection, Emoji, Event, Message, MessageId, User};
 use futures_util::{FutureExt, future::BoxFuture};
 use tokio::sync::mpsc;
 use twilight_gateway::{
     ConfigBuilder, EventTypeFlags, Intents, Shard, ShardId, ShardState, StreamExt as _,
     error::ReceiveMessageErrorType,
 };
-use twilight_http::Client;
+use twilight_http::{Client, request::channel::reaction::RequestReactionType};
 use twilight_http_ratelimiting::RateLimiter;
 use twilight_model::{
     gateway::{CloseCode, event::Event as RawEvent},
@@ -32,7 +32,11 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// network is.
 const MAX_RECONNECT_ATTEMPTS: u8 = 5;
 
-const INTENTS: Intents = Intents::GUILDS.union(Intents::GUILD_MESSAGES);
+const INTENTS: Intents = Intents::GUILDS
+    .union(Intents::GUILD_MESSAGES)
+    .union(Intents::GUILD_EMOJIS_AND_STICKERS)
+    .union(Intents::GUILD_MESSAGE_REACTIONS)
+    .union(Intents::GUILD_MESSAGE_TYPING);
 
 const WANTED_EVENTS: EventTypeFlags = EventTypeFlags::READY
     .union(EventTypeFlags::RESUMED)
@@ -49,7 +53,13 @@ const WANTED_EVENTS: EventTypeFlags = EventTypeFlags::READY
     .union(EventTypeFlags::MESSAGE_CREATE)
     .union(EventTypeFlags::MESSAGE_UPDATE)
     .union(EventTypeFlags::MESSAGE_DELETE)
-    .union(EventTypeFlags::MESSAGE_DELETE_BULK);
+    .union(EventTypeFlags::MESSAGE_DELETE_BULK)
+    .union(EventTypeFlags::GUILD_EMOJIS_UPDATE)
+    .union(EventTypeFlags::REACTION_ADD)
+    .union(EventTypeFlags::REACTION_REMOVE)
+    .union(EventTypeFlags::REACTION_REMOVE_ALL)
+    .union(EventTypeFlags::REACTION_REMOVE_EMOJI)
+    .union(EventTypeFlags::TYPING_START);
 
 /// Checks the token and starts receiving events.
 ///
@@ -192,6 +202,46 @@ impl Rest for BotRest {
         async move {
             self.client
                 .delete_message(convert::id(channel.0), convert::id(message.0))
+                .await?;
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn react(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Emoji,
+        add: bool,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        async move {
+            let emoji = match &emoji {
+                Emoji::Unicode(name) => RequestReactionType::Unicode { name },
+                Emoji::Custom { id, name, .. } => RequestReactionType::Custom {
+                    id: convert::id(id.0),
+                    name: Some(name),
+                },
+            };
+            let (channel, message) = (convert::id(channel.0), convert::id(message.0));
+            if add {
+                self.client
+                    .create_reaction(channel, message, &emoji)
+                    .await?;
+            } else {
+                self.client
+                    .delete_current_user_reaction(channel, message, &emoji)
+                    .await?;
+            }
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn start_typing(&self, channel: ChannelId) -> BoxFuture<'_, Result<(), ApiError>> {
+        async move {
+            self.client
+                .create_typing_trigger(convert::id(channel.0))
                 .await?;
             Ok(())
         }

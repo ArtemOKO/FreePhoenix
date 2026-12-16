@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Channel, GuildId, Permissions, RoleId, UserId};
+use crate::{Channel, Emoji, GuildId, Permissions, RoleId, UserId};
 
 /// A server. Discord's API calls servers guilds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +16,8 @@ pub struct Guild {
     pub channels: Vec<Channel>,
     /// Roles of the signed-in account, without `@everyone`.
     pub my_roles: Vec<RoleId>,
+    /// The ones that everyone on the server may use.
+    pub emojis: Vec<Emoji>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

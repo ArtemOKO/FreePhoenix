@@ -28,6 +28,7 @@ gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre
 async-channel = "2.5.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "multipart", "query", "tokio", "ws"] }
 dirs = "7.0.0"
+emojis = "0.9.1"
 futures-util = "0.3.34"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["client", "http1", "http2"] }

@@ -67,6 +67,8 @@ pub struct TextSizes {
     /// Biggest headings in messages.
     pub heading_1: Pixels,
     pub heading_2: Pixels,
+    /// A message of nothing but emoji.
+    pub emoji: Pixels,
     pub title: Pixels,
 }
 
@@ -85,7 +87,12 @@ pub struct Sizes {
     pub channel_row: Pixels,
     pub header: Pixels,
     pub avatar: Pixels,
-    /// Next to the author of an embed.
+    /// In the list to choose from.
+    pub emoji: Pixels,
+    pub emoji_choice: Pixels,
+    /// The largest sticker.
+    pub sticker: Size<Pixels>,
+    /// Next to the author of an embed, and an emoji in a reaction.
     pub icon: Pixels,
     /// The largest picture in a message.
     pub picture: Size<Pixels>,
@@ -140,6 +147,7 @@ impl Tokens {
                 heading: px(17.),
                 heading_1: px(23.),
                 heading_2: px(20.),
+                emoji: px(32.),
                 title: px(28.),
             },
             radius: Radius {
@@ -153,6 +161,9 @@ impl Tokens {
                 channel_row: px(32.),
                 header: px(48.),
                 avatar: px(40.),
+                emoji: px(26.),
+                emoji_choice: px(36.),
+                sticker: size(px(160.), px(160.)),
                 icon: px(20.),
                 picture: size(px(400.), px(300.)),
                 thumbnail: size(px(80.), px(80.)),

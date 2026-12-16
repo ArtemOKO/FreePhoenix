@@ -12,6 +12,8 @@ impl Permissions {
     pub const NONE: Self = Self(0);
     pub const ALL: Self = Self(u64::MAX);
     pub const ADMINISTRATOR: Self = Self(1 << 3);
+    /// Only for an emoji that nobody has put under the message yet.
+    pub const ADD_REACTIONS: Self = Self(1 << 6);
     pub const VIEW_CHANNEL: Self = Self(1 << 10);
     pub const SEND_MESSAGES: Self = Self(1 << 11);
     /// Also covers deleting messages of other people.

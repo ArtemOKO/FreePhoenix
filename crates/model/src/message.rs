@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Attachment, ChannelId, Embed, MessageId, RoleId, User, UserId};
+use crate::{
+    Attachment, ChannelId, Embed, Emoji, MessageId, Reaction, RoleId, Sticker, User, UserId,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -17,8 +19,9 @@ pub struct Message {
     pub sent_at_ms: i64,
     pub edited: bool,
     pub attachments: Vec<Attachment>,
-    /// Names of the stickers.
-    pub stickers: Vec<String>,
+    pub stickers: Vec<Sticker>,
+    /// In the order in which they were added.
+    pub reactions: Vec<Reaction>,
     pub embeds: Vec<Embed>,
     pub reply_to: Option<Reply>,
     /// The people that the text mentions, with their names.
@@ -36,6 +39,38 @@ impl Message {
         self.nick
             .as_deref()
             .unwrap_or_else(|| self.author.display_name())
+    }
+
+    pub fn add_reaction(&mut self, emoji: &Emoji, by_me: bool) {
+        match self.reactions.iter_mut().find(|it| it.emoji.is_same(emoji)) {
+            // Discord can report the same thing twice after a reconnect.
+            Some(reaction) if by_me && reaction.by_me => {}
+            Some(reaction) => {
+                reaction.count += 1;
+                reaction.by_me |= by_me;
+            }
+            None => self.reactions.push(Reaction {
+                emoji: emoji.clone(),
+                count: 1,
+                by_me,
+            }),
+        }
+    }
+
+    pub fn remove_reaction(&mut self, emoji: &Emoji, by_me: bool) {
+        if let Some(reaction) = self.reactions.iter_mut().find(|it| it.emoji.is_same(emoji))
+            && (!by_me || reaction.by_me)
+        {
+            reaction.count = reaction.count.saturating_sub(1);
+            reaction.by_me &= !by_me;
+        }
+        self.reactions.retain(|it| it.count > 0);
+    }
+
+    /// Removes one emoji of all people, or all of them.
+    pub fn clear_reactions(&mut self, emoji: Option<&Emoji>) {
+        self.reactions
+            .retain(|it| emoji.is_some_and(|emoji| !it.emoji.is_same(emoji)));
     }
 }
 

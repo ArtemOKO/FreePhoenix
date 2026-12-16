@@ -250,7 +250,25 @@ impl Timeline {
         if message.nick.is_none() {
             message.nick = old.nick.take();
         }
+        // Reactions have events of their own.
+        if message.reactions.is_empty() {
+            message.reactions = std::mem::take(&mut old.reactions);
+        }
         *old = message;
+        Some(Splice {
+            range: index..index + 1,
+            count: 1,
+        })
+    }
+
+    pub fn change(&mut self, id: MessageId, change: impl FnOnce(&mut Message)) -> Option<Splice> {
+        // One that arrived too early is changed too, but has no row yet.
+        if let Some(message) = self.early.iter_mut().find(|message| message.id == id) {
+            change(message);
+            return None;
+        }
+        let index = self.position(id).ok()?;
+        change(self.messages.get_mut(index)?);
         Some(Splice {
             range: index..index + 1,
             count: 1,

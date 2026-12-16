@@ -4,6 +4,7 @@
 //! not depend on how the data arrives. All of them can be stored in the cache.
 
 mod channel;
+mod emoji;
 mod event;
 mod guild;
 mod id;
@@ -15,9 +16,10 @@ mod snowflake;
 mod user;
 
 pub use channel::{Channel, ChannelKind, Overwrite, OverwriteTarget};
+pub use emoji::{Emoji, Reaction, Sticker};
 pub use event::{Connection, Event};
 pub use guild::{Guild, Role};
-pub use id::{ChannelId, GuildId, MessageId, RoleId, UserId};
+pub use id::{ChannelId, EmojiId, GuildId, MessageId, RoleId, UserId};
 pub use media::{
     Attachment, Embed, EmbedField, EmbedLine, Picture, PictureKind, Upload, UploadSource,
 };

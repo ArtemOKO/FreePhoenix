@@ -9,7 +9,9 @@ use freephoenix_api::{
     ApiError, Files, NewFile, NewMessage, Session, Update, bot,
     mock::{self, MockDiscord},
 };
-use freephoenix_model::{ChannelId, Connection, Event, Guild, Message, MessageId};
+use freephoenix_model::{
+    ChannelId, Connection, Emoji, EmojiId, Event, Guild, Message, MessageId, Reaction,
+};
 use serde_json::json;
 use tokio::time::timeout;
 
@@ -401,4 +403,90 @@ async fn understands_embeds_and_avatars() {
     assert_eq!(author.icon, None, "the other site would see the user");
     assert!(card.fields[0].inline);
     assert!(picture.is_picture && picture.picture.is_some());
+}
+
+#[tokio::test]
+async fn reacts_and_sees_who_is_writing() {
+    let server = server().await;
+    let mut session = connect(&server).await;
+    wait_for_guild(&mut session).await;
+    let anna = mock::person(2, "anna", "Anna");
+    server.post(CHANNEL, &anna, "hi");
+    let id = wait_for_message(&mut session).await.id;
+    let fire = Emoji::Custom {
+        id: EmojiId::new(77).unwrap(),
+        name: "fire".to_owned(),
+        animated: false,
+    };
+    let heart = Emoji::Unicode("❤️".to_owned());
+    for emoji in [&fire, &heart] {
+        for add in [true, false] {
+            let request = session.rest.react(channel(), id, emoji.clone(), add);
+            request.await.unwrap();
+            let seen = wait_for(&mut session, |update| match update {
+                Update::Event(Event::ReactionAdded { emoji, by_me, .. }) => {
+                    Some((emoji, by_me, true))
+                }
+                Update::Event(Event::ReactionRemoved { emoji, by_me, .. }) => {
+                    Some((emoji, by_me, false))
+                }
+                _ => None,
+            })
+            .await;
+            assert_eq!(seen, (emoji.clone(), true, add));
+        }
+    }
+    server.react(CHANNEL, id.get(), 2, &mock::emoji("❤️", None), true);
+    let message = &session.rest.messages(channel(), None, 1).await.unwrap()[0];
+    let expected = Reaction {
+        emoji: heart,
+        count: 1,
+        by_me: false,
+    };
+    assert_eq!(message.reactions, [expected]);
+
+    server.type_in(CHANNEL, &mock::bot());
+    server.type_in(CHANNEL, &anna);
+    let name = wait_for(&mut session, |update| match update {
+        Update::Event(Event::Typing { name, .. }) => Some(name),
+        _ => None,
+    })
+    .await;
+    assert_eq!(name, "Anna", "not the account itself");
+    session.rest.start_typing(channel()).await.unwrap();
+    assert!(server.log().contains(&format!("POST typing {CHANNEL}")));
+}
+
+#[tokio::test]
+async fn keeps_stickers_and_usable_emoji() {
+    let server = MockDiscord::start().await.unwrap();
+    let mut guild = mock::guild(
+        GUILD,
+        "Emoji",
+        vec![mock::channel(CHANNEL, 0, "a", 0, None)],
+    );
+    guild["emojis"] = json!([
+        { "id": "1", "name": "fire", "available": true, "animated": true },
+        { "id": "2", "name": "lost", "available": false },
+        { "id": "3", "name": "secret", "available": true, "roles": ["5"] },
+    ]);
+    server.add_guild(guild);
+    let mut session = connect(&server).await;
+    let guild = wait_for_guild(&mut session).await;
+    let names: Vec<_> = guild.emojis.iter().map(ToString::to_string).collect();
+    assert_eq!(names, ["<a:fire:1>"]);
+    let anna = mock::person(2, "anna", "Anna");
+    server.post_with(CHANNEL, &anna, "", |message| {
+        message["sticker_items"] = json!([
+            { "id": "7", "name": "Wave", "format_type": 1 },
+            { "id": "8", "name": "Dance", "format_type": 3 },
+        ]);
+    });
+    let stickers = wait_for_message(&mut session).await.stickers;
+    let url = "https://cdn.discordapp.com/stickers/7.png";
+    assert_eq!(stickers[0].picture.as_deref(), Some(url));
+    assert_eq!(
+        (stickers[1].name.as_str(), &stickers[1].picture),
+        ("Dance", &None)
+    );
 }

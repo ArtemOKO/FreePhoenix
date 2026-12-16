@@ -5,8 +5,8 @@
 use async_channel::{Receiver, Sender};
 use freephoenix_media::Bitmap;
 use freephoenix_model::{
-    Attachment, Channel, ChannelId, ChannelKind, Connection, Embed, EmbedField, Event, Guild,
-    GuildId, Message, MessageId, MessageKind, Permissions, Picture, PictureKind, Role, User,
+    Attachment, Channel, ChannelId, ChannelKind, Connection, Embed, EmbedField, Emoji, Event,
+    Guild, GuildId, Message, MessageId, MessageKind, Permissions, Picture, PictureKind, Role, User,
     UserId,
 };
 use gpui_kit::{
@@ -27,7 +27,17 @@ impl Core {
         cx.run_until_parked();
     }
 
+    /// The next command, except that the user is writing.
     fn next(&self) -> Option<Command> {
+        loop {
+            match self.next_of_all()? {
+                Command::Typing(_) => {}
+                command => return Some(command),
+            }
+        }
+    }
+
+    fn next_of_all(&self) -> Option<Command> {
         self.commands.try_recv().ok()
     }
 }
@@ -86,6 +96,7 @@ fn guild(id: u64, channels: &[u64]) -> Guild {
             })
             .collect(),
         my_roles: Vec::new(),
+        emojis: Vec::new(),
     }
 }
 
@@ -101,6 +112,7 @@ fn message(id: u64, author: u64) -> Message {
         edited: false,
         attachments: Vec::new(),
         stickers: Vec::new(),
+        reactions: Vec::new(),
         embeds: Vec::new(),
         reply_to: None,
         mentions: Vec::new(),
@@ -407,4 +419,86 @@ fn sends_pasted_files(cx: &mut TestAppContext) {
     );
     cx.simulate_keystrokes("enter");
     assert!(core.next().is_none(), "the files are gone");
+}
+
+#[gpui_kit::test]
+fn reacts_and_writes_emoji(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    let channel = open_channel(&core, cx);
+    let message = MessageId::new(51).unwrap();
+    let fire = Emoji::Unicode("🔥".to_owned());
+    let reacted = |by_me| {
+        Update::Event(Event::ReactionAdded {
+            channel,
+            message,
+            emoji: Emoji::Unicode("🔥".to_owned()),
+            by_me,
+        })
+    };
+    core.send(reacted(false), cx);
+    let chip = |cx: &mut VisualTestContext| {
+        let place = cx.debug_bounds("reaction-51-0").unwrap().center();
+        cx.simulate_click(place, Modifiers::default());
+    };
+    chip(cx);
+    let Some(Command::React { emoji, add, .. }) = core.next() else {
+        panic!("no reaction");
+    };
+    assert_eq!((emoji, add), (fire.clone(), true));
+    core.send(reacted(true), cx);
+    chip(cx);
+    assert!(matches!(
+        core.next(),
+        Some(Command::React { add: false, .. })
+    ));
+
+    // From the list, with the second of the buttons.
+    let bounds = cx.debug_bounds("actions-52").unwrap();
+    let place = point(bounds.origin.x + px(70.), bounds.center().y);
+    cx.simulate_mouse_move(place, None, Modifiers::default());
+    cx.simulate_click(place, Modifiers::default());
+    cx.simulate_input("crab");
+    cx.simulate_keystrokes("enter");
+    let Some(Command::React { emoji, message, .. }) = core.next() else {
+        panic!("nothing was chosen");
+    };
+    assert_eq!(
+        (emoji, message.get()),
+        (Emoji::Unicode("🦀".to_owned()), 52)
+    );
+
+    // The field has the focus again.
+    cx.simulate_input("ok");
+    assert!(matches!(core.next_of_all(), Some(Command::Typing(it)) if it == channel));
+    cx.simulate_input("!");
+    assert!(core.next_of_all().is_none(), "not for every letter");
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(core.next(), Some(Command::Send { content, .. }) if content == "ok!"));
+}
+
+#[gpui_kit::test]
+fn shows_who_is_writing(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    let channel = open_channel(&core, cx);
+    let typing = |user: u64, name: &str| {
+        Update::Event(Event::Typing {
+            channel,
+            user: UserId::new(user).unwrap(),
+            name: name.to_owned(),
+        })
+    };
+    assert!(cx.debug_bounds("typing").is_none());
+    core.send(typing(2, "Anna"), cx);
+    assert!(cx.debug_bounds("typing").is_some());
+    core.send(
+        Update::Event(Event::MessageCreated(Box::new(message(60, 2)))),
+        cx,
+    );
+    assert!(cx.debug_bounds("typing").is_none(), "the message is here");
+
+    core.send(typing(3, "Boris"), cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(11));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("typing").is_none(), "gave up");
 }

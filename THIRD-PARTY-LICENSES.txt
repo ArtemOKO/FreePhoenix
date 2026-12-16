@@ -10275,6 +10275,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
+  - emojis 0.9.1 (https://github.com/rossmacarthur/emojis)
   - siphasher 1.0.5 (https://github.com/jedisct1/rust-siphash)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -11764,6 +11765,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 Unicode License v3
 
 Used by:
+  - emojis 0.9.1 (https://github.com/rossmacarthur/emojis)
   - unicode-ident 1.0.27 (https://github.com/dtolnay/unicode-ident)
 
 UNICODE LICENSE V3

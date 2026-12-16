@@ -1,20 +1,31 @@
 //! Draws message texts with their markdown.
 
-use std::{collections::HashSet, ops::Range, rc::Rc};
+use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use freephoenix_model::{
-    ChannelId, Message, MessageId, Permissions, RoleId, UserId,
+    ChannelId, Emoji, Message, MessageId, Permissions, RoleId, UserId,
     markup::{self, Block, Span, SpanKind, Style},
 };
 use freephoenix_store::State;
 use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
 use jiff::tz::TimeZone;
 
-use crate::{format, theme::Tokens};
+use crate::{
+    format,
+    pictures::{Look, Pictures},
+    theme::Tokens,
+};
 
 /// Stands for the letters of a hidden spoiler, so that neither the colors of
 /// emoji nor a screen reader give them away.
 const HIDDEN_LETTER: char = 'n';
+
+/// Keeps the place of an emoji of a server in the text. Two spaces, one and a
+/// half letters wide together; the picture is drawn over them.
+const EMOJI_SPACE: &str = "\u{2003}\u{2002}";
+const EMOJI_WIDTH: f32 = 1.5;
+/// Emoji in longer messages are never enlarged.
+const MAX_LARGE_EMOJI: usize = 27;
 
 /// What the user clicked in a text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +101,13 @@ impl Names<'_> {
                 (name, can_open.then_some(Click::Channel(*id)))
             }
             SpanKind::Everyone(text) => ((*text).to_owned(), None),
-            SpanKind::Emoji(name) => (format!(":{name}:"), None),
+            SpanKind::Emoji(emoji) => {
+                let text = match emoji {
+                    Emoji::Unicode(text) => text.clone(),
+                    Emoji::Custom { name, .. } => format!(":{name}:"),
+                };
+                (text, None)
+            }
             SpanKind::Time { seconds, format } => {
                 (format::discord_time(*seconds, *format, self.zone), None)
             }
@@ -136,6 +153,7 @@ pub type ClickListener = Rc<dyn Fn(&Click, &mut Window, &mut App)>;
 pub struct RichText<'a> {
     pub names: Names<'a>,
     pub tokens: &'a Tokens,
+    pub pictures: &'a Pictures,
     pub mono_font: SharedString,
     /// Spoilers that the user opened.
     pub revealed: &'a HashSet<(MessageId, u32)>,
@@ -147,7 +165,13 @@ pub struct RichText<'a> {
 impl RichText<'_> {
     pub fn render(&self, text: &str) -> Div {
         let mut next_id = 0;
-        self.blocks(&markup::parse(text), &mut next_id)
+        let blocks = markup::parse(text);
+        if let [Block::Text(spans)] = &blocks[..]
+            && is_only_emoji(spans)
+        {
+            return self.spans(spans, self.tokens.text.emoji, &mut next_id);
+        }
+        self.blocks(&blocks, &mut next_id)
     }
 
     fn blocks(&self, blocks: &[Block], next_id: &mut usize) -> Div {
@@ -158,18 +182,18 @@ impl RichText<'_> {
             .gap(tokens.spacing.tiny)
             .children(blocks.iter().map(|block| {
                 match block {
-                    Block::Text(spans) => self.spans(spans, next_id),
-                    Block::Heading { level, text } => self
-                        .spans(text, next_id)
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(match level {
+                    Block::Text(spans) => self.spans(spans, tokens.text.body, next_id),
+                    Block::Heading { level, text } => {
+                        let size = match level {
                             1 => tokens.text.heading_1,
                             2 => tokens.text.heading_2,
                             _ => tokens.text.heading,
-                        }),
+                        };
+                        self.spans(text, size, next_id)
+                            .font_weight(FontWeight::BOLD)
+                    }
                     Block::Small(spans) => self
-                        .spans(spans, next_id)
-                        .text_size(tokens.text.small)
+                        .spans(spans, tokens.text.small, next_id)
                         .text_color(tokens.colors.text_muted),
                     Block::ListItem {
                         depth,
@@ -183,7 +207,11 @@ impl RichText<'_> {
                             Some(number) => format!("{number}."),
                             None => "•".to_owned(),
                         }))
-                        .child(self.spans(text, next_id).flex_1().min_w_0()),
+                        .child(
+                            self.spans(text, tokens.text.body, next_id)
+                                .flex_1()
+                                .min_w_0(),
+                        ),
                     Block::Quote(blocks) => div()
                         .border_l_4()
                         .border_color(tokens.colors.border)
@@ -202,8 +230,8 @@ impl RichText<'_> {
             }))
     }
 
-    fn spans(&self, spans: &[Span], next_id: &mut usize) -> Div {
-        let line = self.line(spans);
+    fn spans(&self, spans: &[Span], text_size: Pixels, next_id: &mut usize) -> Div {
+        let line = self.line(spans, text_size);
         let id = *next_id;
         *next_id += 1;
         let text = StyledText::new(line.text)
@@ -213,9 +241,12 @@ impl RichText<'_> {
                     .into_iter()
                     .map(|range| (range, self.mono_font.clone())),
             );
+        let pictures = (!line.pictures.is_empty())
+            .then(|| emoji_over_text(text.layout().clone(), line.pictures, text_size));
+        let place = div().relative().text_size(text_size);
         let (ranges, clicks): (Vec<_>, Vec<_>) = line.clicks.into_iter().unzip();
         if ranges.is_empty() {
-            return div().child(text);
+            return place.child(text).children(pictures);
         }
         let on_click = self.on_click.clone();
         let links: Vec<_> = ranges
@@ -227,22 +258,21 @@ impl RichText<'_> {
                 _ => None,
             })
             .collect();
-        div().child(
-            InteractiveText::new(("text", id), text)
-                .on_click(ranges, move |index, window, cx| {
-                    if let Some(click) = clicks.get(index) {
-                        on_click(click, window, cx);
-                    }
-                })
-                // The text of a link can promise something else.
-                .tooltip(move |index, window, cx| {
-                    let (_, url) = links.iter().find(|(range, _)| range.contains(&index))?;
-                    Some(Tooltip::new(url.clone()).build(window, cx))
-                }),
-        )
+        let text = InteractiveText::new(("text", id), text)
+            .on_click(ranges, move |index, window, cx| {
+                if let Some(click) = clicks.get(index) {
+                    on_click(click, window, cx);
+                }
+            })
+            // The text of a link can promise something else.
+            .tooltip(move |index, window, cx| {
+                let (_, url) = links.iter().find(|(range, _)| range.contains(&index))?;
+                Some(Tooltip::new(url.clone()).build(window, cx))
+            });
+        place.child(text).children(pictures)
     }
 
-    fn line(&self, spans: &[Span]) -> Line {
+    fn line(&self, spans: &[Span], text_size: Pixels) -> Line {
         let colors = &self.tokens.colors;
         let mut line = Line::default();
         for span in spans {
@@ -273,7 +303,26 @@ impl RichText<'_> {
                 continue;
             }
 
-            line.text.push_str(&text);
+            let picture = match &span.kind {
+                SpanKind::Emoji(Emoji::Custom { id, .. }) => {
+                    let side = text_size * EMOJI_WIDTH;
+                    let url = Emoji::picture_url(*id);
+                    match self.pictures.get(&url, size(side, side)) {
+                        Look::Ready(image) => Some(Some(image)),
+                        Look::Loading => Some(None),
+                        // The name stands in for it.
+                        Look::Failed => None,
+                    }
+                }
+                _ => None,
+            };
+            match picture {
+                Some(image) => {
+                    line.text.push_str(EMOJI_SPACE);
+                    line.pictures.push((start, image));
+                }
+                None => line.text.push_str(&text),
+            }
             let range = start..line.text.len();
             let mut style = HighlightStyle {
                 font_weight: span.style.contains(Style::BOLD).then_some(FontWeight::BOLD),
@@ -331,4 +380,93 @@ struct Line {
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     mono: Vec<Range<usize>>,
     clicks: Vec<(Range<usize>, Click)>,
+    /// Where emoji begin, with their pictures if those are loaded.
+    pictures: Vec<(usize, Option<Arc<RenderImage>>)>,
+}
+
+/// Draws the emoji of servers over the places that the text keeps for them.
+fn emoji_over_text(
+    layout: TextLayout,
+    pictures: Vec<(usize, Option<Arc<RenderImage>>)>,
+    text_size: Pixels,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            let side = text_size * EMOJI_WIDTH;
+            let top = (layout.line_height() - side) / 2.;
+            for (index, image) in pictures {
+                let (Some(place), Some(image)) = (layout.position_for_index(index), image) else {
+                    continue;
+                };
+                // Not all pictures are squares.
+                let pixels = image.size(0);
+                let (width, height) = (pixels.width.0 as f32, pixels.height.0 as f32);
+                let scale = f32::from(side) / width.max(height).max(1.);
+                let shown = size(px(width * scale), px(height * scale));
+                let origin =
+                    place + point((side - shown.width) / 2., top + (side - shown.height) / 2.);
+                let bounds = Bounds::new(origin, shown);
+                // Fails only if the picture is empty.
+                let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Such messages are shown larger.
+fn is_only_emoji(spans: &[Span]) -> bool {
+    let mut count = 0;
+    for span in spans {
+        match &span.kind {
+            _ if span.spoiler.is_some() => return false,
+            SpanKind::Emoji(_) => count += 1,
+            SpanKind::Text(text) => {
+                for word in text.split_whitespace() {
+                    let Some(emoji) = count_emoji(word) else {
+                        return false;
+                    };
+                    count += emoji;
+                }
+            }
+            _ => return false,
+        }
+    }
+    (1..=MAX_LARGE_EMOJI).contains(&count)
+}
+
+/// `None` if there is anything else in the word.
+fn count_emoji(mut word: &str) -> Option<usize> {
+    let mut count = 0;
+    while !word.is_empty() {
+        let end = emoji_at_start(word)?;
+        word = &word[end..];
+        count += 1;
+    }
+    Some(count)
+}
+
+/// The length of the emoji that the text starts with.
+fn emoji_at_start(text: &str) -> Option<usize> {
+    // The longest one, because many consist of others.
+    text.char_indices()
+        .map(|(at, letter)| at + letter.len_utf8())
+        .take(10)
+        .filter(|end| emojis::get(&text[..*end]).is_some())
+        .last()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::count_emoji;
+
+    #[test]
+    fn counts_emoji_but_nothing_else() {
+        assert_eq!(count_emoji("🔥🦀"), Some(2));
+        assert_eq!(count_emoji("👨‍👩‍👧❤️👍🏽"), Some(3));
+        assert_eq!(count_emoji("🔥1"), None);
+        assert_eq!(count_emoji("ok"), None);
+    }
 }

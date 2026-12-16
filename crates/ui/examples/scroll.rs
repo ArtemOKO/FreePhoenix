@@ -272,6 +272,7 @@ fn account() -> Option<(User, Guild)> {
         }],
         channels: vec![channel],
         my_roles: Vec::new(),
+        emojis: Vec::new(),
     };
     Some((user(1, "me")?, guild))
 }
@@ -301,6 +302,7 @@ fn message(index: u64) -> Option<Message> {
         edited: false,
         attachments: attachments(index),
         stickers: Vec::new(),
+        reactions: Vec::new(),
         embeds: embeds(index),
         reply_to: index
             .is_multiple_of(11)

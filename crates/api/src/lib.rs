@@ -15,7 +15,7 @@ pub mod mock;
 
 use std::sync::Arc;
 
-use freephoenix_model::{ChannelId, Event, Message, MessageId, User};
+use freephoenix_model::{ChannelId, Emoji, Event, Message, MessageId, User};
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
@@ -56,6 +56,18 @@ pub trait Rest: Send + Sync {
         channel: ChannelId,
         message: MessageId,
     ) -> BoxFuture<'_, Result<(), ApiError>>;
+
+    /// Puts the own reaction under a message or takes it away.
+    fn react(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Emoji,
+        add: bool,
+    ) -> BoxFuture<'_, Result<(), ApiError>>;
+
+    /// Others see for ten seconds that the account is writing.
+    fn start_typing(&self, channel: ChannelId) -> BoxFuture<'_, Result<(), ApiError>>;
 }
 
 /// Must have a text or a file.

@@ -19,7 +19,7 @@ use axum::{
     },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, patch},
+    routing::{get, patch, post, put},
 };
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
@@ -89,6 +89,11 @@ impl MockDiscord {
                 "/api/v10/channels/{channel}/messages/{message}",
                 patch(edit_message).delete(delete_message),
             )
+            .route(
+                "/api/v10/channels/{channel}/messages/{message}/reactions/{emoji}/@me",
+                put(add_reaction).delete(remove_reaction),
+            )
+            .route("/api/v10/channels/{channel}/typing", post(start_typing))
             .route("/files/{*address}", get(file))
             .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
             .with_state((shared.clone(), address.clone()));
@@ -157,6 +162,26 @@ impl MockDiscord {
         let id = number(&message["id"]);
         self.shared.store_message(channel, message);
         id
+    }
+
+    /// Another person reacts. `emoji` is Discord's JSON, see [`emoji`].
+    pub fn react(&self, channel: u64, message: u64, user: u64, emoji: &Value, add: bool) {
+        self.shared.react(channel, message, user, emoji, add);
+    }
+
+    /// Another person starts to write.
+    pub fn type_in(&self, channel: u64, person: &Value) {
+        self.dispatch(
+            "TYPING_START",
+            json!({
+                "channel_id": channel.to_string(), "guild_id": "1",
+                "user_id": person["id"], "timestamp": 1_767_225_600,
+                "member": {
+                    "user": person, "roles": [], "joined_at": null,
+                    "deaf": false, "mute": false, "flags": 0,
+                },
+            }),
+        );
     }
 
     /// Puts a file on the file server. `address` starts with `https://`.
@@ -249,6 +274,51 @@ impl Shared {
             .or_default()
             .push(message.clone());
         self.dispatch("MESSAGE_CREATE", message);
+    }
+}
+
+impl Shared {
+    fn react(&self, channel: u64, message: u64, user: u64, emoji: &Value, add: bool) -> bool {
+        {
+            let mut state = self.state();
+            let Some(message) = state.find_mut(channel, message) else {
+                return false;
+            };
+            if !message["reactions"].is_array() {
+                message["reactions"] = json!([]);
+            }
+            let Some(list) = message["reactions"].as_array_mut() else {
+                return false;
+            };
+            if !list.iter().any(|it| it["emoji"] == *emoji) {
+                list.push(reaction(emoji, 0, false));
+            }
+            for it in list.iter_mut().filter(|it| it["emoji"] == *emoji) {
+                let count = it["count"].as_u64().unwrap_or_default();
+                it["count"] = json!(if add {
+                    count + 1
+                } else {
+                    count.saturating_sub(1)
+                });
+                if user == BOT_ID {
+                    it["me"] = json!(add);
+                }
+            }
+            list.retain(|it| it["count"] != 0);
+        }
+        self.dispatch(
+            if add {
+                "MESSAGE_REACTION_ADD"
+            } else {
+                "MESSAGE_REACTION_REMOVE"
+            },
+            json!({
+                "channel_id": channel.to_string(), "message_id": message.to_string(),
+                "user_id": user.to_string(), "guild_id": "1", "emoji": emoji,
+                "burst": false, "type": 0,
+            }),
+        );
+        true
     }
 }
 
@@ -345,6 +415,56 @@ async fn create_message(
     }
     shared.store_message(channel, message.clone());
     Json(message).into_response()
+}
+
+async fn add_reaction(
+    State((shared, _)): AppState,
+    Path((channel, message, emoji)): Path<(u64, u64, String)>,
+    headers: HeaderMap,
+) -> Response {
+    change_reaction(&shared, channel, message, &emoji, &headers, true)
+}
+
+async fn remove_reaction(
+    State((shared, _)): AppState,
+    Path((channel, message, emoji)): Path<(u64, u64, String)>,
+    headers: HeaderMap,
+) -> Response {
+    change_reaction(&shared, channel, message, &emoji, &headers, false)
+}
+
+fn change_reaction(
+    shared: &Shared,
+    channel: u64,
+    message: u64,
+    name: &str,
+    headers: &HeaderMap,
+    add: bool,
+) -> Response {
+    let method = if add { "PUT" } else { "DELETE" };
+    shared
+        .state()
+        .log
+        .push(format!("{method} reaction {message} {name}"));
+    if !authorized(headers) {
+        return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+    }
+    if shared.state().fail_sending {
+        return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
+    }
+    let emoji = match name.split_once(':') {
+        Some((name, id)) => emoji(name, id.parse().ok()),
+        None => emoji(name, None),
+    };
+    match shared.react(channel, message, BOT_ID, &emoji, add) {
+        true => StatusCode::NO_CONTENT.into_response(),
+        false => refuse(StatusCode::NOT_FOUND, 10008, "Unknown Message"),
+    }
+}
+
+async fn start_typing(State((shared, _)): AppState, Path(channel): Path<u64>) -> Response {
+    shared.state().log.push(format!("POST typing {channel}"));
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// The message itself and the files with their names.
@@ -651,6 +771,21 @@ pub fn message(id: u64, channel: u64, author: &Value, text: &str) -> Value {
         "embeds": [],
         "pinned": false,
         "type": 0,
+    })
+}
+
+/// An emoji of a font, or of a server if it has an identifier.
+pub fn emoji(name: &str, id: Option<u64>) -> Value {
+    match id {
+        Some(id) => json!({ "id": id.to_string(), "name": name }),
+        None => json!({ "id": null, "name": name }),
+    }
+}
+
+pub fn reaction(emoji: &Value, count: u64, me: bool) -> Value {
+    json!({
+        "emoji": emoji, "count": count, "me": me, "me_burst": false,
+        "burst_colors": [], "count_details": { "burst": 0, "normal": count },
     })
 }
 

@@ -298,6 +298,34 @@ impl State {
                 let channel = message.channel;
                 self.change_rows(channel, |timeline| timeline.replace(*message))
             }
+            Event::GuildEmojisChanged { guild, emojis } => {
+                self.change_guild(guild, |guild| guild.emojis = emojis)
+            }
+            Event::ReactionAdded {
+                channel,
+                message,
+                emoji,
+                by_me,
+            } => self.change_rows(channel, |timeline| {
+                timeline.change(message, |it| it.add_reaction(&emoji, by_me))
+            }),
+            Event::ReactionRemoved {
+                channel,
+                message,
+                emoji,
+                by_me,
+            } => self.change_rows(channel, |timeline| {
+                timeline.change(message, |it| it.remove_reaction(&emoji, by_me))
+            }),
+            Event::ReactionsCleared {
+                channel,
+                message,
+                emoji,
+            } => self.change_rows(channel, |timeline| {
+                timeline.change(message, |it| it.clear_reactions(emoji.as_ref()))
+            }),
+            // The view keeps this for a few seconds.
+            Event::Typing { .. } => Change::Nothing,
             Event::MessagesRemoved { channel, messages } => {
                 // Usually one. For more the list is simply built again.
                 if let [message] = messages[..] {
@@ -356,7 +384,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use freephoenix_model::{Overwrite, OverwriteTarget};
+    use freephoenix_model::{Emoji, Overwrite, OverwriteTarget};
 
     use super::*;
     use crate::fixtures::{ME, channel, channel_id, guild, message, user};
@@ -387,6 +415,64 @@ mod tests {
             user_name: "me".to_owned(),
         }];
         assert!(state.mentions_me(&message));
+    }
+
+    #[test]
+    fn reactions_are_counted() {
+        let mut guild = guild(1);
+        guild.channels = vec![channel(1, 10)];
+        let mut state = state(guild);
+        let channel = channel_id(10);
+        state.open(Some(channel));
+        let timeline = state.timeline_mut(channel);
+        timeline.start_loading_newest();
+        timeline.newest_loaded(vec![message(10, 5, "text")], false);
+        let message = freephoenix_model::MessageId::new(5).unwrap();
+        let emoji = |text: &str| Emoji::Unicode(text.to_owned());
+        let mut react = |text: &str, by_me: bool, add: bool| {
+            let emoji = emoji(text);
+            let change = state.apply(match add {
+                true => Event::ReactionAdded {
+                    channel,
+                    message,
+                    emoji,
+                    by_me,
+                },
+                false => Event::ReactionRemoved {
+                    channel,
+                    message,
+                    emoji,
+                    by_me,
+                },
+            });
+            assert!(matches!(change, Change::Rows(Some(_))));
+            let (_, message) = state.timeline(channel).unwrap().find(message).unwrap();
+            let list = message.reactions.iter();
+            list.map(|it| {
+                format!(
+                    "{}{}{}",
+                    it.emoji,
+                    it.count,
+                    if it.by_me { "!" } else { "" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+        };
+        assert_eq!(react("a", false, true), "a1");
+        assert_eq!(react("a", true, true), "a2!");
+        assert_eq!(react("a", true, true), "a2!", "reported twice");
+        assert_eq!(react("b", false, true), "a2! b1");
+        assert_eq!(react("a", true, false), "a1 b1");
+        assert_eq!(react("a", false, false), "b1");
+        assert_eq!(react("unknown", false, false), "b1");
+        state.apply(Event::ReactionsCleared {
+            channel,
+            message,
+            emoji: None,
+        });
+        let (_, message) = state.timeline(channel).unwrap().find(message).unwrap();
+        assert!(message.reactions.is_empty());
     }
 
     fn created(channel: u64, id: u64) -> Event {

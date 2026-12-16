@@ -1,21 +1,22 @@
 mod attached;
+mod reactions;
 mod uploads;
 
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use freephoenix_model::{
-    ChannelId, Connection, Event, Guild, GuildId, Message, MessageId, MessageKind, Permissions,
-    Picture, Reply, ReplyPreview, Upload, User,
+    ChannelId, Connection, Emoji, Event, Guild, GuildId, Message, MessageId, MessageKind,
+    Permissions, Picture, Reply, ReplyPreview, Upload, User,
 };
 use freephoenix_store::{Change, Pending, PendingId, Row, Splice, State, Timeline};
 use gpui_kit::{
     component::{
-        ActiveTheme, IconName, Sizable, WindowExt,
+        ActiveTheme, Disableable, IconName, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::{Escape, InputEvent, MoveUp, Textarea, TextareaState},
         menu::{ContextMenuExt, PopupMenuItem},
@@ -26,8 +27,11 @@ use gpui_kit::{
 };
 use jiff::{ZonedDateTime, tz::TimeZone};
 
+use self::reactions::{EmojiUse, Picking, Typist};
 use crate::{
-    Bridge, Command, Page, format,
+    Bridge, Command, Page,
+    emoji_picker::render_emoji,
+    format,
     pictures::Pictures,
     rich_text::{Click, ClickListener, Names, RichText, plain_line},
     theme::{ActiveTokens, Tokens},
@@ -65,6 +69,12 @@ pub struct Feed {
     marked: Option<MessageId>,
     load_error: Option<SharedString>,
     older_failed: bool,
+    /// The list of emoji, while it is open.
+    picking: Option<Picking>,
+    typists: Vec<Typist>,
+    typing_reports: u64,
+    /// When the others were last told that the user is writing, and where.
+    typing_told: Option<(ChannelId, Instant)>,
     zone: TimeZone,
     _events: Subscription,
 }
@@ -122,7 +132,10 @@ impl Feed {
             match event {
                 // Shift+Enter starts a new line.
                 InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.report_typing(cx);
+                    cx.notify();
+                }
                 _ => {}
             }
         });
@@ -146,6 +159,10 @@ impl Feed {
             marked: None,
             load_error: None,
             older_failed: false,
+            picking: None,
+            typists: Vec::new(),
+            typing_reports: 0,
+            typing_told: None,
             zone: TimeZone::system(),
             _events: events,
         }
@@ -185,6 +202,7 @@ impl Feed {
             .and_then(|channel| self.draft_files.remove(&channel))
             .unwrap_or_default();
         self.files_note = None;
+        self.picking = None;
         self.writing = Writing::New;
         self.pictures.retry_failed();
         self.state.open(channel);
@@ -515,6 +533,7 @@ impl Feed {
         RichText {
             names: self.names(message),
             tokens,
+            pictures: &self.pictures,
             mono_font: cx.theme().mono_font_family.clone(),
             revealed: &self.revealed_spoilers,
             first_spoiler,
@@ -580,6 +599,17 @@ impl Feed {
     }
 
     pub fn apply_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match &event {
+            Event::Typing {
+                channel,
+                user,
+                name,
+            } => return self.started_typing(*channel, *user, name.clone(), cx),
+            Event::MessageCreated(message) => {
+                self.stopped_typing(message.channel, message.author.id);
+            }
+            _ => {}
+        }
         let was_open = self.state.open_channel();
         let came_online = event == Event::Connection(Connection::Online);
         match self.state.apply(event) {
@@ -697,6 +727,7 @@ impl Feed {
         }
         let files = std::mem::take(&mut self.files);
         self.files_note = None;
+        self.typing_told = None;
         let reply = match std::mem::replace(&mut self.writing, Writing::New) {
             Writing::Reply(reply) => Some(reply),
             _ => None,
@@ -848,6 +879,7 @@ impl Feed {
         let body = body.when(message.edited, |body| {
             body.child(small_note("(edited)", tokens))
         });
+        let body = body.children(self.render_reactions(message, tokens, cx));
         let layout = message_layout(
             (!grouped).then(|| Header {
                 avatar: self.pictures.avatar(
@@ -878,6 +910,7 @@ impl Feed {
     ) -> impl IntoElement + use<> {
         let id = message.id;
         let can_reply = self.can_send() && message.kind == MessageKind::Regular;
+        let can_react = self.can_react();
         let can_edit = self.state.can_edit(message);
         let can_delete = self.state.can_delete(message);
         let button = |name: &'static str| Button::new(name).label(name).ghost().xsmall();
@@ -897,6 +930,13 @@ impl Feed {
                 buttons.child(button("Reply").on_click(
                     cx.listener(move |this, _, window, cx| this.start_reply(id, window, cx)),
                 ))
+            })
+            .when(can_react, |buttons| {
+                buttons.child(button("React").on_click(cx.listener(
+                    move |this, event: &ClickEvent, window, cx| {
+                        this.pick_emoji(EmojiUse::React(id), event.position(), window, cx)
+                    },
+                )))
             })
             .when(can_edit, |buttons| {
                 buttons.child(button("Edit").on_click(
@@ -932,7 +972,7 @@ impl Feed {
                     row.hover(|row| row.bg(tokens.colors.surface))
                 }
             })
-            .when(can_reply || can_edit || can_delete, |row| {
+            .when(can_reply || can_react || can_edit || can_delete, |row| {
                 row.child(buttons)
             })
             .context_menu(move |menu, _, _| {
@@ -979,7 +1019,8 @@ impl Feed {
                 message
                     .stickers
                     .iter()
-                    .map(|name| muted(format!("Sticker: {name}"))),
+                    .enumerate()
+                    .map(|(index, sticker)| self.render_sticker(index, sticker, tokens)),
             )
             .children(self.render_embeds(message, tokens, cx))
             .when(is_bare, |body| {
@@ -1099,7 +1140,25 @@ impl Feed {
     }
 
     fn render_composer(&self, tokens: &Tokens, cx: &Context<Self>) -> Div {
-        let panel = div().flex_none().p(tokens.spacing.medium);
+        let panel = div()
+            .relative()
+            .flex_none()
+            .p(tokens.spacing.medium)
+            .children(self.typing_text().map(|text| {
+                // In the empty space, so that nothing moves, and a little
+                // higher than the ring around the field.
+                div()
+                    .debug_selector(|| "typing".to_owned())
+                    .absolute()
+                    .top(-tokens.spacing.tiny)
+                    .left(tokens.spacing.medium)
+                    .right(tokens.spacing.medium)
+                    .truncate()
+                    .text_size(tokens.text.small)
+                    .line_height(tokens.spacing.medium)
+                    .text_color(tokens.colors.text_muted)
+                    .child(text)
+            }));
         if !self.can_send() {
             return panel
                 .text_color(tokens.colors.text_muted)
@@ -1151,6 +1210,21 @@ impl Feed {
                                         .unwrap_or(false)
                                 }),
                         ),
+                    )
+                    .child(
+                        Button::new("emoji")
+                            .child(render_emoji(
+                                &Emoji::Unicode("🙂".to_owned()),
+                                tokens.size.icon,
+                                &self.pictures,
+                                tokens,
+                            ))
+                            .accessibility_label("Emoji")
+                            .tooltip("Emoji")
+                            .disabled(is_saving)
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                this.pick_emoji(EmojiUse::Write, event.position(), window, cx)
+                            })),
                     ),
             )
             .when(left < 200, |panel| {
@@ -1297,6 +1371,7 @@ impl Render for Feed {
             .when(self.state.open_channel().is_some(), |feed| {
                 feed.child(self.render_composer(&tokens, cx))
             })
+            .children(self.render_picking(&tokens))
     }
 }
 

@@ -139,6 +139,7 @@ enum Done {
     Sent(ChannelId, PendingId, Result<Message, String>),
     Edited(MessageId, Result<Message, ApiError>),
     Deleted(ChannelId, MessageId, Result<(), ApiError>),
+    Reacted(Result<(), ApiError>),
     Notice(String),
 }
 
@@ -357,6 +358,30 @@ impl<S: SignIn + 'static> Worker<S> {
                 });
                 Ok(())
             }
+            Command::React {
+                channel,
+                message,
+                emoji,
+                add,
+            } => {
+                let Some(rest) = self.rest() else {
+                    return self.reacted(Err(ApiError::Network)).await;
+                };
+                self.spawn(
+                    async move { Done::Reacted(rest.react(channel, message, emoji, add).await) },
+                );
+                Ok(())
+            }
+            Command::Typing(channel) => {
+                if let Some(rest) = self.rest() {
+                    tokio::spawn(async move {
+                        if let Err(error) = rest.start_typing(channel).await {
+                            tracing::debug!(%error, "cannot say that the user is writing");
+                        }
+                    });
+                }
+                Ok(())
+            }
             Command::LoadPicture(id) => match self.pictures.load(id) {
                 Some(id) => {
                     let result = Err(PictureError::Dropped);
@@ -439,6 +464,7 @@ impl<S: SignIn + 'static> Worker<S> {
             Done::Sent(channel, pending, result) => self.sent(channel, pending, result).await,
             Done::Edited(message, result) => self.edited(message, result).await,
             Done::Deleted(channel, message, result) => self.deleted(channel, message, result).await,
+            Done::Reacted(result) => self.reacted(result).await,
             Done::Notice(text) => self.send(Update::Notice(text)).await,
         }
     }
@@ -531,6 +557,16 @@ impl<S: SignIn + 'static> Worker<S> {
                     "The message was not deleted: {error}."
                 )))
                 .await
+            }
+        }
+    }
+
+    async fn reacted(&self, result: Result<(), ApiError>) -> Result<(), Stopped> {
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let text = format!("The reaction was not changed: {error}.");
+                self.send(Update::Notice(text)).await
             }
         }
     }

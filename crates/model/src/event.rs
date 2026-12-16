@@ -1,4 +1,6 @@
-use crate::{Channel, ChannelId, Guild, GuildId, Message, MessageId, Role, RoleId, User, UserId};
+use crate::{
+    Channel, ChannelId, Emoji, Guild, GuildId, Message, MessageId, Role, RoleId, User, UserId,
+};
 
 /// Something that changed on Discord's side or in the connection to it.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +45,34 @@ pub enum Event {
     MessagesRemoved {
         channel: ChannelId,
         messages: Vec<MessageId>,
+    },
+    GuildEmojisChanged {
+        guild: GuildId,
+        emojis: Vec<Emoji>,
+    },
+    ReactionAdded {
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Emoji,
+        by_me: bool,
+    },
+    ReactionRemoved {
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Emoji,
+        by_me: bool,
+    },
+    /// All reactions with one emoji, or with any.
+    ReactionsCleared {
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Option<Emoji>,
+    },
+    /// Somebody else started to write. Nothing says when they stop.
+    Typing {
+        channel: ChannelId,
+        user: UserId,
+        name: String,
     },
 }
 

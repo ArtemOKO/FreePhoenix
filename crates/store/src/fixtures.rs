@@ -41,6 +41,7 @@ pub fn guild(id: u64) -> Guild {
         }],
         channels: Vec::new(),
         my_roles: Vec::new(),
+        emojis: Vec::new(),
     }
 }
 
@@ -69,6 +70,7 @@ pub fn message(channel: u64, id: u64, text: &str) -> Message {
         edited: false,
         attachments: Vec::new(),
         stickers: Vec::new(),
+        reactions: Vec::new(),
         embeds: Vec::new(),
         reply_to: None,
         mentions: Vec::new(),

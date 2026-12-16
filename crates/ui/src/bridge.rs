@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_channel::{Receiver, Sender};
 use freephoenix_auth::SecretToken;
 use freephoenix_media::Bitmap;
-use freephoenix_model::{ChannelId, Event, Guild, Message, MessageId, Upload, User};
+use freephoenix_model::{ChannelId, Emoji, Event, Guild, Message, MessageId, Upload, User};
 use freephoenix_store::PendingId;
 
 /// What the interface asks for. Sending never blocks.
@@ -37,6 +37,16 @@ pub enum Command {
         channel: ChannelId,
         message: MessageId,
     },
+    /// Puts the own reaction under a message or takes it away. The change comes
+    /// back as an event.
+    React {
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Emoji,
+        add: bool,
+    },
+    /// The user is writing.
+    Typing(ChannelId),
     /// Answered with [`Update::Picture`].
     LoadPicture(PictureId),
 }

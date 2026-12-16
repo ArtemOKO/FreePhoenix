@@ -6,11 +6,14 @@ use model::{Picture, PictureKind};
 use twilight_model::{
     channel::{
         Attachment, AttachmentFlags, Channel, ChannelType, Message,
-        message::{Embed, MessageType},
+        message::{
+            Embed, EmojiReactionType, MessageType,
+            sticker::{MessageSticker, StickerFormatType},
+        },
         permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     },
     gateway::{event::Event, payload::incoming::GuildCreate},
-    guild::{Guild, PremiumTier, Role},
+    guild::{Emoji, Guild, PremiumTier, Role},
     id::Id,
     user::{CurrentUser, User},
     util::ImageHash,
@@ -81,10 +84,15 @@ pub fn message(message: Message) -> model::Message {
         sent_at_ms: message.timestamp.as_micros() / 1000,
         edited: message.edited_timestamp.is_some(),
         attachments: message.attachments.into_iter().map(attachment).collect(),
-        stickers: message
-            .sticker_items
+        stickers: message.sticker_items.into_iter().map(sticker).collect(),
+        reactions: message
+            .reactions
             .into_iter()
-            .map(|sticker| sticker.name)
+            .map(|reaction| model::Reaction {
+                emoji: reaction_emoji(reaction.emoji),
+                count: reaction.count,
+                by_me: reaction.me,
+            })
             .collect(),
         embeds: message.embeds.into_iter().map(embed).collect(),
         reply_to,
@@ -156,6 +164,47 @@ fn attachment(attachment: Attachment) -> model::Attachment {
                 .flags
                 .is_some_and(|flags| flags.contains(AttachmentFlags::IS_SPOILER)),
     }
+}
+
+fn sticker(sticker: MessageSticker) -> model::Sticker {
+    let id = sticker.id;
+    model::Sticker {
+        name: sticker.name,
+        picture: match sticker.format_type {
+            StickerFormatType::Png | StickerFormatType::Apng => {
+                Some(format!("https://cdn.discordapp.com/stickers/{id}.png"))
+            }
+            StickerFormatType::Gif => {
+                Some(format!("https://media.discordapp.net/stickers/{id}.gif"))
+            }
+            _ => None,
+        },
+    }
+}
+
+fn reaction_emoji(emoji: EmojiReactionType) -> model::Emoji {
+    match emoji {
+        EmojiReactionType::Custom { animated, id, name } => model::Emoji::Custom {
+            id: model::EmojiId(snowflake(id)),
+            name: name.unwrap_or_else(|| "deleted".to_owned()),
+            animated,
+        },
+        EmojiReactionType::Unicode { name } => model::Emoji::Unicode(name),
+    }
+}
+
+/// Emoji that the server lost with its boosts cannot be used, and the ones for
+/// some roles only are left out.
+fn emojis(emojis: Vec<Emoji>) -> Vec<model::Emoji> {
+    emojis
+        .into_iter()
+        .filter(|emoji| emoji.available && emoji.roles.is_empty())
+        .map(|emoji| model::Emoji::Custom {
+            id: model::EmojiId(snowflake(emoji.id)),
+            name: emoji.name,
+            animated: emoji.animated,
+        })
+        .collect()
 }
 
 /// Bots and sites choose these addresses, so they can be anything.
@@ -313,6 +362,7 @@ fn guild(guild: Guild, me: model::UserId) -> model::Guild {
             .find(|member| snowflake(member.user.id) == me.0)
             .map(|member| roles(&member.roles))
             .unwrap_or_default(),
+        emojis: emojis(guild.emojis),
     }
 }
 
@@ -383,6 +433,44 @@ pub fn event(event: Event, me: model::UserId) -> Option<model::Event> {
                 .map(|id| model::MessageId(snowflake(*id)))
                 .collect(),
         },
+        Event::GuildEmojisUpdate(update) => model::Event::GuildEmojisChanged {
+            guild: model::GuildId(snowflake(update.guild_id)),
+            emojis: emojis(update.emojis),
+        },
+        Event::ReactionAdd(add) => model::Event::ReactionAdded {
+            channel: model::ChannelId(snowflake(add.channel_id)),
+            message: model::MessageId(snowflake(add.message_id)),
+            by_me: snowflake(add.user_id) == me.0,
+            emoji: reaction_emoji(add.0.emoji),
+        },
+        Event::ReactionRemove(remove) => model::Event::ReactionRemoved {
+            channel: model::ChannelId(snowflake(remove.channel_id)),
+            message: model::MessageId(snowflake(remove.message_id)),
+            by_me: snowflake(remove.user_id) == me.0,
+            emoji: reaction_emoji(remove.0.emoji),
+        },
+        Event::ReactionRemoveAll(clear) => model::Event::ReactionsCleared {
+            channel: model::ChannelId(snowflake(clear.channel_id)),
+            message: model::MessageId(snowflake(clear.message_id)),
+            emoji: None,
+        },
+        Event::ReactionRemoveEmoji(clear) => model::Event::ReactionsCleared {
+            channel: model::ChannelId(snowflake(clear.channel_id)),
+            message: model::MessageId(snowflake(clear.message_id)),
+            emoji: Some(reaction_emoji(clear.emoji)),
+        },
+        Event::TypingStart(typing) if snowflake(typing.user_id) != me.0 => {
+            // Discord sends the person along on servers.
+            let member = typing.member?;
+            let name = member
+                .nick
+                .unwrap_or_else(|| user(&member.user).display_name().to_owned());
+            model::Event::Typing {
+                channel: model::ChannelId(snowflake(typing.channel_id)),
+                user: model::UserId(snowflake(typing.user_id)),
+                name,
+            }
+        }
         _ => return None,
     })
 }

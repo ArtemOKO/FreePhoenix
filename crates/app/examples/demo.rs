@@ -26,6 +26,7 @@ const GENERAL: u64 = 101;
 const RULES: u64 = 102;
 const RUST: u64 = 103;
 const PICTURES: u64 = 105;
+const EMOJI: u64 = 106;
 
 const FORMATTING: &str = "**bold** *italic* ***both*** __underline__ ~~strike~~ `code` \
     ||a secret 🔥 spoiler|| and https://example.com/a_b_c, \
@@ -190,6 +191,31 @@ fn fill_pictures(server: &MockDiscord) {
     });
 }
 
+fn fill_emoji(server: &MockDiscord) {
+    let cdn = "https://cdn.discordapp.com";
+    server.add_file(&format!("{cdn}/emojis/901.webp"), picture(128, 128, 220));
+    server.add_file(&format!("{cdn}/emojis/902.webp"), picture(128, 64, 120));
+    server.add_file(&format!("{cdn}/stickers/7.png"), picture(320, 320, 40));
+    server.post(EMOJI, &anna(), "<:ember:901> <:wide:902> 🔥❤️");
+    server.post(
+        EMOJI,
+        &boris(),
+        "В тексте <:ember:901><:ember:901> и **жирном <:wide:902>**, \
+         пропавшая <:missing:903>, ||<:ember:901>||\n# Заголовок <:ember:901>\n-# мелко <:ember:901>",
+    );
+    server.post_with(EMOJI, &anna(), "", |message| {
+        message["sticker_items"] = json!([
+            { "id": "7", "name": "Wave", "format_type": 1 },
+            { "id": "8", "name": "Dance", "format_type": 3 },
+        ]);
+    });
+    let id = server.post(EMOJI, &boris(), "Реакции");
+    let ember = mock::emoji("ember", Some(901));
+    for (user, emoji) in [(2, &ember), (3, &ember), (3, &mock::emoji("👍", None))] {
+        server.react(EMOJI, id, user, emoji, true);
+    }
+}
+
 fn boris() -> Value {
     mock::person(3, "boris", "Борис")
 }
@@ -215,16 +241,23 @@ fn fill(server: &MockDiscord) {
                 Some(100),
             ),
             mock::channel(PICTURES, 0, "pictures", 2, Some(100)),
-            mock::channel(104, 15, "forum", 3, Some(100)),
+            mock::channel(EMOJI, 0, "emoji", 3, Some(100)),
+            mock::channel(104, 15, "forum", 4, Some(100)),
             mock::channel(110, 4, "Voice channels", 1, None),
             mock::channel(111, 2, "Lounge", 0, Some(110)),
         ],
     );
     guild["icon"] = json!(ICON);
-    // Attach files, besides the usual ones.
-    guild["roles"][0]["permissions"] = json!("101376");
+    guild["emojis"] = json!([
+        { "id": "901", "name": "ember", "available": true },
+        { "id": "902", "name": "wide", "available": true },
+        { "id": "903", "name": "missing", "available": true },
+    ]);
+    // Add reactions and attach files, besides the usual ones.
+    guild["roles"][0]["permissions"] = json!("101440");
     server.add_guild(guild);
     fill_pictures(server);
+    fill_emoji(server);
     server.add_guild(mock::guild(
         2,
         "Игры и музыка",
@@ -276,8 +309,10 @@ async fn chat(server: Arc<MockDiscord>) {
         let (channel, author) = match index % 3 {
             0 => (RUST, anna()),
             1 => (GENERAL, boris()),
-            _ => (201, anna()),
+            _ => (EMOJI, anna()),
         };
+        server.type_in(channel, &author);
+        tokio::time::sleep(Duration::from_secs(2)).await;
         server.post(channel, &author, &format!("Live message {index}"));
     }
 }

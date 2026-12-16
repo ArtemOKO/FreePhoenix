@@ -1,6 +1,6 @@
 //! Pictures, files and embeds under the text of a message.
 
-use freephoenix_model::{Attachment, Embed, EmbedLine, Message, Picture, PictureKind};
+use freephoenix_model::{Attachment, Embed, EmbedLine, Message, Picture, PictureKind, Sticker};
 use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
 
 use super::{Feed, OpenPicture, small_note};
@@ -115,6 +115,29 @@ impl Feed {
                 PictureKind::Video => cx.open_url(&open.url),
                 _ => cx.emit(open.clone()),
             }))
+    }
+
+    pub(super) fn render_sticker(
+        &self,
+        index: usize,
+        sticker: &Sticker,
+        tokens: &Tokens,
+    ) -> AnyElement {
+        let Some(url) = &sticker.picture else {
+            return small_note(format!("Sticker: {}", sticker.name), tokens).into_any_element();
+        };
+        // Discord draws all stickers in squares of this size.
+        let picture = Picture {
+            url: url.clone(),
+            width: 320,
+            height: 320,
+            kind: PictureKind::Still,
+        };
+        let tip = SharedString::from(sticker.name.clone());
+        self.picture(&picture, tokens.size.sticker, tokens)
+            .id(("sticker", index))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .into_any_element()
     }
 
     /// The place has its final size before the picture is loaded, so that the

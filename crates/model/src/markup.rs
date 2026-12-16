@@ -5,7 +5,7 @@
 
 use std::ops::{BitOr, BitOrAssign};
 
-use crate::{ChannelId, RoleId, Snowflake, UserId};
+use crate::{ChannelId, Emoji, EmojiId, RoleId, Snowflake, UserId};
 
 /// A part of a message that stands on its own lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,8 +53,8 @@ pub enum SpanKind {
     Channel(ChannelId),
     /// `@everyone` or `@here`, with the sign.
     Everyone(&'static str),
-    /// An emoji of some server.
-    Emoji(String),
+    /// An emoji of some server, never one of a font.
+    Emoji(Emoji),
     /// Seconds since the Unix epoch and the letter that chooses the format.
     Time {
         seconds: i64,
@@ -513,14 +513,19 @@ fn angle(text: &str) -> Option<(SpanKind, usize)> {
             format,
         }
     } else {
-        let it = inside.strip_prefix("a:").or(inside.strip_prefix(':'))?;
-        let (name, emoji) = it.split_once(':')?;
-        id(emoji)?;
+        let animated = inside.starts_with('a');
+        let it = inside.strip_prefix('a').unwrap_or(inside);
+        let (name, emoji) = it.strip_prefix(':')?.split_once(':')?;
+        let id = EmojiId(id(emoji)?);
         let is_name = |it: char| it.is_ascii_alphanumeric() || it == '_';
         if name.is_empty() || !name.chars().all(is_name) {
             return None;
         }
-        SpanKind::Emoji(name.to_owned())
+        SpanKind::Emoji(Emoji::Custom {
+            id,
+            name: name.to_owned(),
+            animated,
+        })
     };
     Some((kind, end + 1))
 }
@@ -624,7 +629,7 @@ mod tests {
                     SpanKind::Role(id) => format!("role<{}>", id.get()),
                     SpanKind::Channel(id) => format!("channel<{}>", id.get()),
                     SpanKind::Everyone(text) => format!("all<{text}>"),
-                    SpanKind::Emoji(name) => format!("emoji<{name}>"),
+                    SpanKind::Emoji(emoji) => format!("emoji{emoji}"),
                     SpanKind::Time { seconds, format } => format!("time<{seconds}{format}>"),
                 };
                 let marks: String = [
@@ -725,7 +730,7 @@ mod tests {
                 "<@1> <@!2> <@&3> <#4>",
                 "user<1> user<2> role<3> channel<4>",
             ),
-            ("<:fire:5> <a:wave:6>", "emoji<fire> emoji<wave>"),
+            ("<:fire:5> <a:wave:6>", "emoji<:fire:5> emoji<a:wave:6>"),
             ("<t:100> <t:-5:R>", "time<100f> time<-5R>"),
             ("@everyone and @here", "all<@everyone> and all<@here>"),
             ("<@x> <t:1:z> <:a b:1> <", "<@x> <t:1:z> <:a b:1> <"),

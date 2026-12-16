@@ -4,6 +4,7 @@
 //! [`Bridge`] and draw what comes back as [`Update`]s.
 
 mod bridge;
+mod emoji_picker;
 mod feed;
 mod format;
 mod login;
