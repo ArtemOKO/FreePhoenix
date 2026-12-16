@@ -184,6 +184,8 @@ jobs:
         with:
           pattern: "*ree?hoenix-*"
           merge-multiple: true
+          # Otherwise the action unpacks the portable zip.
+          skip-decompress: true
           path: files
       - name: Expect exactly the four release files
         working-directory: files
