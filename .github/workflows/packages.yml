@@ -1,0 +1,195 @@
+# Builds and tests the four release files. Each one is uploaded without an
+# extra zip around it, so it can be downloaded and started directly.
+name: Packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        run: cargo build --release --locked
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') { throw 'Wrong Inno Setup checksum' }
+          $folder = Join-Path $env:RUNNER_TEMP 'inno'
+          $process = Start-Process $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=$folder" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Inno Setup installer failed: $($process.ExitCode)" }
+      - name: Package
+        shell: pwsh
+        run: packaging\windows\build.ps1 -Iscc (Join-Path $env:RUNNER_TEMP 'inno\ISCC.exe')
+      - name: Test installer and portable version
+        shell: pwsh
+        run: packaging\windows\test.ps1
+      # Not a required check: a runner has no real GPU.
+      - name: Try to open the window
+        continue-on-error: true
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $process = Start-Process target\portable\FreePhoenix\freephoenix.exe '--smoke-test' -Wait -PassThru
+          Get-Content target\portable\FreePhoenix\data\logs\freephoenix.log
+          exit $process.ExitCode
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/FreePhoenix-*-windows-x64-setup.exe
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/FreePhoenix-*-windows-x64-portable.zip
+          archive: false
+          if-no-files-found: error
+
+  arch:
+    name: Arch
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm git rust namcap
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build as a normal user
+        run: |
+          useradd --create-home builder
+          echo 'builder ALL=(ALL) NOPASSWD: /usr/bin/pacman' >/etc/sudoers.d/builder
+          chown -R builder: .
+          runuser -u builder -- packaging/arch/build.sh --syncdeps --noconfirm
+      - name: Check with namcap
+        run: |
+          namcap packaging/arch/PKGBUILD dist/*.pkg.tar.zst | tee namcap.txt
+          if grep ' E: ' namcap.txt; then exit 1; fi
+      - name: Install
+        run: |
+          pacman -U --noconfirm dist/*.pkg.tar.zst
+          freephoenix --version
+          pacman -Qkk freephoenix
+      # Software rendering only: this shows that the window opens, not that it
+      # works with a real graphics driver.
+      - name: Open the window in a virtual X server
+        run: |
+          pacman -S --noconfirm xorg-server-xvfb vulkan-swrast ttf-dejavu imagemagick
+          xvfb-run -a -s '-screen 0 1280x800x24' freephoenix --smoke-test
+          xvfb-run -a -s '-screen 0 1280x800x24' sh -c '
+            freephoenix & sleep 10
+            import -window root window.png
+            kill $!'
+      - name: Remove
+        run: |
+          pacman -R --noconfirm freephoenix
+          test ! -e /usr/bin/freephoenix
+          test ! -e /usr/share/applications/io.github.artemoko.FreePhoenix.desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/*.pkg.tar.zst
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-screenshot
+          path: window.png
+          retention-days: 7
+
+  appimage:
+    name: AppImage
+    runs-on: ubuntu-24.04
+    # Old on purpose: the file runs on systems with the same or a newer glibc.
+    container: ubuntu:22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl desktop-file-utils file git pkg-config \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: |
+          curl -fsSL https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init -o /tmp/rustup-init
+          curl -fsSL https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init.sha256 -o /tmp/rustup-init.sha256
+          echo "$(cut -d ' ' -f 1 /tmp/rustup-init.sha256)  /tmp/rustup-init" | sha256sum --check
+          chmod +x /tmp/rustup-init
+          /tmp/rustup-init -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ubuntu-22.04
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: packaging/appimage/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/*.AppImage
+          archive: false
+          if-no-files-found: error
+
+  appimage-on-arch:
+    name: AppImage on clean Arch
+    needs: appimage
+    runs-on: ubuntu-24.04
+    container: archlinux:base
+    steps:
+      # The minimum of any desktop: an X server, fonts and a graphics driver.
+      # libxkbcommon-x11 is left out, to test the bundled copy.
+      - name: Install a minimal desktop
+        run: pacman -Syu --noconfirm xorg-server-xvfb libxcb vulkan-swrast vulkan-icd-loader ttf-dejavu
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*.AppImage"
+          merge-multiple: true
+          path: files
+      - name: Run
+        env:
+          # Containers have no FUSE.
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          app=$(echo "$PWD"/files/*.AppImage)
+          chmod +x "$app"
+          "$app" --version
+          xvfb-run -a -s '-screen 0 1280x800x24' "$app" --smoke-test
+          ls files/FreePhoenix-data/logs/freephoenix.log
+
+  checksums:
+    name: Checksums
+    needs: [windows, arch, appimage, appimage-on-arch]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*ree?hoenix-*"
+          merge-multiple: true
+          path: files
+      - name: Expect exactly the four release files
+        working-directory: files
+        run: |
+          ls -l
+          test "$(find . -type f | wc -l)" = 4
+          ls FreePhoenix-*-windows-x64-setup.exe FreePhoenix-*-windows-x64-portable.zip \
+            freephoenix-*-1-x86_64.pkg.tar.zst FreePhoenix-*-x86_64.AppImage
+          sha256sum -- * >../SHA256SUMS
+          cat ../SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: SHA256SUMS
+          archive: false
+          if-no-files-found: error
