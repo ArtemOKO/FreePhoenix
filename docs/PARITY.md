@@ -57,9 +57,9 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
-| Main window | in progress | in progress | Opens on Arch. On Windows only seen in CI with software rendering |
-| Installer or package | in progress | in progress | Built and tested in CI, waiting for the maintainer's check |
-| Portable version | in progress | in progress | Built and tested in CI, waiting for the maintainer's check |
+| Main window | done | in progress | Windows 10 checked by a tester, Windows 11 not yet. Linux: opens on Arch, waiting for the maintainer's look |
+| Installer or package | done | in progress | Tested in CI. Windows 10 checked by a tester, the Arch package waits for the maintainer |
+| Portable version | done | in progress | Tested in CI. Windows 10 checked by a tester, the AppImage waits for the maintainer |
 | Themes and customization | planned | planned | Stage 7, theme tokens exist |
 | Hotkeys, tray, autostart | planned | planned | Stage 7 |
 

@@ -9,8 +9,8 @@ Start here in a new session. A box is ticked only when the item was checked.
 - [x] Cargo workspace, pinned dependencies, lints
 - [x] Empty GPUI window with theme tokens, icon, log file, portable mode
 - [x] Window opens on Arch with KDE, Wayland and XWayland, NVIDIA
-- [ ] Window opens on a real Windows 10 or 11 with a real graphics driver: needs
-  the maintainer
+- [x] Window opens on a real Windows 10 computer (checked by a tester, 2026-12-16)
+- [ ] Window opens on a real Windows 11 computer
 - [x] CI builds the four release files, installs or unpacks them, opens the window
   with software rendering and removes them
 - [x] README in two languages, parity table, measurements
