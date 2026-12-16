@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use async_channel::{Receiver, Sender};
 use freephoenix_auth::SecretToken;
-use freephoenix_model::{ChannelId, Event, Guild, Message, MessageId, User};
+use freephoenix_media::Bitmap;
+use freephoenix_model::{ChannelId, Event, Guild, Message, MessageId, Upload, User};
 use freephoenix_store::PendingId;
 
 /// What the interface asks for. Sending never blocks.
@@ -23,6 +26,7 @@ pub enum Command {
         pending: PendingId,
         content: String,
         reply_to: Option<MessageId>,
+        files: Vec<Upload>,
     },
     Edit {
         channel: ChannelId,
@@ -33,6 +37,23 @@ pub enum Command {
         channel: ChannelId,
         message: MessageId,
     },
+    /// Answered with [`Update::Picture`].
+    LoadPicture(PictureId),
+}
+
+/// A picture and the box that it has to fit, in pixels of the screen.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PictureId {
+    pub url: Arc<str>,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureError {
+    /// There were too many requests. Ask again if the picture is still needed.
+    Dropped,
+    Failed,
 }
 
 /// What the interface has to show. Errors are texts for the user.
@@ -74,6 +95,10 @@ pub enum Update {
     Edited {
         message: MessageId,
         result: Result<(), String>,
+    },
+    Picture {
+        id: PictureId,
+        result: Result<Bitmap, PictureError>,
     },
 }
 

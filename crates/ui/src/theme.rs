@@ -3,9 +3,9 @@
 //! user theme can replace all of them later.
 
 use gpui_kit::{
-    App, Global, Hsla, Pixels,
+    App, Global, Hsla, Pixels, Size,
     component::{ActiveTheme, Theme, ThemeMode},
-    font, px, rgb, rgba,
+    font, px, rgb, rgba, size,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +41,8 @@ pub struct Colors {
     pub code: Hsla,
     /// Covers a spoiler until it is clicked.
     pub spoiler: Hsla,
+    /// Covers the window behind an opened picture.
+    pub backdrop: Hsla,
     /// Text and icons drawn on the accent color.
     pub on_accent: Hsla,
     /// Errors and failed messages.
@@ -83,6 +85,16 @@ pub struct Sizes {
     pub channel_row: Pixels,
     pub header: Pixels,
     pub avatar: Pixels,
+    /// Next to the author of an embed.
+    pub icon: Pixels,
+    /// The largest picture in a message.
+    pub picture: Size<Pixels>,
+    /// The largest picture in the corner of an embed.
+    pub thumbnail: Size<Pixels>,
+    /// The widest embed.
+    pub embed: Pixels,
+    /// The narrowest field that stands next to another one.
+    pub embed_field: Pixels,
     pub unread_mark: Pixels,
     pub login_form: Pixels,
     /// The tallest quote of a message in a question about it.
@@ -111,6 +123,7 @@ impl Tokens {
                 calls_me: rgba(0xff7a3d14).into(),
                 code: rgb(0x100e13).into(),
                 spoiler: rgb(0x4a4152).into(),
+                backdrop: rgba(0x08070aeb).into(),
                 on_accent: rgb(0x1b0e06).into(),
                 danger: rgb(0xff6b6b).into(),
             },
@@ -140,6 +153,11 @@ impl Tokens {
                 channel_row: px(32.),
                 header: px(48.),
                 avatar: px(40.),
+                icon: px(20.),
+                picture: size(px(400.), px(300.)),
+                thumbnail: size(px(80.), px(80.)),
+                embed: px(520.),
+                embed_field: px(140.),
                 unread_mark: px(8.),
                 login_form: px(420.),
                 quote: px(96.),

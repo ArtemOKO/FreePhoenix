@@ -8,6 +8,10 @@ pub struct Guild {
     pub id: GuildId,
     pub name: String,
     pub owner: UserId,
+    /// The address of the icon, if there is one.
+    pub icon: Option<String>,
+    /// The biggest file that can be sent here, in bytes.
+    pub upload_limit: u64,
     pub roles: Vec<Role>,
     pub channels: Vec<Channel>,
     /// Roles of the signed-in account, without `@everyone`.

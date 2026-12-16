@@ -3,15 +3,18 @@
 // No `gpui_kit::*`: its `test` would shadow the standard `#[test]` that the
 // GPUI macro expands to.
 use async_channel::{Receiver, Sender};
+use freephoenix_media::Bitmap;
 use freephoenix_model::{
-    Channel, ChannelId, ChannelKind, Connection, Event, Guild, GuildId, Message, MessageId,
-    MessageKind, Permissions, Role, User, UserId,
+    Attachment, Channel, ChannelId, ChannelKind, Connection, Embed, EmbedField, Event, Guild,
+    GuildId, Message, MessageId, MessageKind, Permissions, Picture, PictureKind, Role, User,
+    UserId,
 };
 use gpui_kit::{
-    AppContext as _, Modifiers, TestAppContext, VisualTestContext, base::Root, point, px,
+    AppContext as _, ClipboardItem, Image, ImageFormat, Modifiers, TestAppContext,
+    VisualTestContext, base::Root, point, px,
 };
 
-use crate::{Bridge, Command, Page, Shell, Update};
+use crate::{Bridge, Command, Page, PictureError, Shell, Update};
 
 struct Core {
     updates: Sender<Update>,
@@ -52,6 +55,7 @@ fn user(id: u64) -> User {
         name: format!("user-{id}"),
         global_name: None,
         bot: false,
+        avatar: None,
     }
 }
 
@@ -61,6 +65,8 @@ fn guild(id: u64, channels: &[u64]) -> Guild {
         id,
         name: format!("Server {id}"),
         owner: user(9).id,
+        icon: None,
+        upload_limit: 1024,
         roles: vec![Role {
             id: id.everyone_role(),
             name: "@everyone".to_owned(),
@@ -95,7 +101,7 @@ fn message(id: u64, author: u64) -> Message {
         edited: false,
         attachments: Vec::new(),
         stickers: Vec::new(),
-        embed_count: 0,
+        embeds: Vec::new(),
         reply_to: None,
         mentions: Vec::new(),
         mentioned_roles: Vec::new(),
@@ -301,4 +307,104 @@ fn the_mouse_opens_spoilers_and_replies(cx: &mut TestAppContext) {
         panic!("nothing was sent");
     };
     assert_eq!(reply_to.map(MessageId::get), Some(51));
+}
+
+fn picture(width: u32, height: u32) -> Picture {
+    Picture {
+        url: "https://media.discordapp.net/attachments/1/2/cat.png".to_owned(),
+        width,
+        height,
+        kind: PictureKind::Still,
+    }
+}
+
+#[gpui_kit::test]
+fn shows_and_opens_pictures(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    let channel = open_channel(&core, cx);
+    let mut message = message(60, 2);
+    message.author.avatar = Some("https://cdn.discordapp.com/avatars/2/a.webp".to_owned());
+    message.attachments = vec![Attachment {
+        file_name: "cat.png".to_owned(),
+        size: 100,
+        url: "https://cdn.discordapp.com/attachments/1/2/cat.png".to_owned(),
+        description: None,
+        picture: Some(picture(1600, 1200)),
+        spoiler: true,
+    }];
+    message.embeds = vec![Embed {
+        title: Some("A card".to_owned()),
+        description: Some("||secret||".to_owned()),
+        fields: vec![EmbedField {
+            name: "Name".to_owned(),
+            value: "Value".to_owned(),
+            inline: true,
+        }],
+        thumbnail: Some(picture(10, 10)),
+        ..Embed::default()
+    }];
+    core.send(Update::Event(Event::MessageCreated(Box::new(message))), cx);
+    let mut wanted = Vec::new();
+    while let Some(Command::LoadPicture(id)) = core.next() {
+        wanted.push(id);
+    }
+    assert_eq!(wanted.len(), 2, "not the covered one: {wanted:?}");
+
+    let place = cx.debug_bounds("file-0").unwrap().center();
+    cx.simulate_click(place, Modifiers::default());
+    let Some(Command::LoadPicture(id)) = core.next() else {
+        panic!("the picture was not requested");
+    };
+    let scale = id.width as f32 / 400.;
+    assert_eq!(id.height as f32, 300. * scale);
+    // Too many requests: it is asked for again.
+    let result = Err(PictureError::Dropped);
+    core.send(Update::Picture { id, result }, cx);
+    let Some(Command::LoadPicture(id)) = core.next() else {
+        panic!("the picture was given up");
+    };
+    let result = Ok(Bitmap {
+        width: 4,
+        height: 3,
+        pixels: vec![0; 48],
+    });
+    core.send(Update::Picture { id, result }, cx);
+    assert!(core.next().is_none());
+
+    // A larger one opens over the window, and Escape closes it.
+    cx.simulate_click(place, Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        matches!(core.next(), Some(Command::LoadPicture(id)) if id.width as f32 > 400. * scale)
+    );
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("text");
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(core.next(), Some(Command::Send { channel: it, .. }) if it == channel));
+}
+
+#[gpui_kit::test]
+fn sends_pasted_files(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    open_channel(&core, cx);
+    let mut paste = |size: usize| {
+        let image = Image::from_bytes(ImageFormat::Png, vec![0; size]);
+        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+    };
+    paste(100);
+    paste(2000);
+    cx.simulate_keystrokes("enter");
+    let Some(Command::Send { files, content, .. }) = core.next() else {
+        panic!("nothing was sent");
+    };
+    assert_eq!(content, "");
+    assert_eq!(files.len(), 1, "the other one is over the limit");
+    assert_eq!(
+        (files[0].name.as_str(), files[0].size),
+        ("picture.png", 100)
+    );
+    cx.simulate_keystrokes("enter");
+    assert!(core.next().is_none(), "the files are gone");
 }

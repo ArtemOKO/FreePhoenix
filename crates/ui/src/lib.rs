@@ -8,11 +8,12 @@ mod feed;
 mod format;
 mod login;
 mod main_view;
+mod pictures;
 mod rich_text;
 mod shell;
 pub mod theme;
 
-pub use bridge::{Bridge, Command, Page, Update};
+pub use bridge::{Bridge, Command, Page, PictureError, PictureId, Update};
 pub use shell::Shell;
 
 #[cfg(test)]

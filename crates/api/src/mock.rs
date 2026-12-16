@@ -13,7 +13,8 @@ use std::{
 use axum::{
     Json, Router,
     extract::{
-        Path, Query, State, WebSocketUpgrade,
+        DefaultBodyLimit, FromRequest, Multipart, Path, Query, RawQuery, Request, State,
+        WebSocketUpgrade,
         ws::{CloseFrame, Message as Frame, WebSocket},
     },
     http::{HeaderMap, StatusCode, header},
@@ -63,6 +64,8 @@ struct MockState {
     refuse_resume: bool,
     fail_sending: bool,
     offline: bool,
+    /// By address, without `https://` and what follows a question mark.
+    files: HashMap<String, Vec<u8>>,
 }
 
 impl MockDiscord {
@@ -86,6 +89,8 @@ impl MockDiscord {
                 "/api/v10/channels/{channel}/messages/{message}",
                 patch(edit_message).delete(delete_message),
             )
+            .route("/files/{*address}", get(file))
+            .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
             .with_state((shared.clone(), address.clone()));
         let server = tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
@@ -103,6 +108,7 @@ impl MockDiscord {
         Endpoints {
             rest: Some(self.address.clone()),
             gateway: Some(format!("ws://{}", self.address)),
+            files: Some(self.address.clone()),
         }
     }
 
@@ -151,6 +157,11 @@ impl MockDiscord {
         let id = number(&message["id"]);
         self.shared.store_message(channel, message);
         id
+    }
+
+    /// Puts a file on the file server. `address` starts with `https://`.
+    pub fn add_file(&self, address: &str, bytes: Vec<u8>) {
+        self.shared.state().files.insert(file_name(address), bytes);
     }
 
     /// Sends any event to all connections.
@@ -295,8 +306,11 @@ async fn create_message(
     State((shared, _)): AppState,
     Path(channel): Path<u64>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    request: Request,
 ) -> Response {
+    let Some((body, files)) = read_message(request).await else {
+        return refuse(StatusCode::BAD_REQUEST, 50109, "Invalid form body");
+    };
     shared.state().log.push(format!("POST messages {channel}"));
     if !authorized(&headers) {
         return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
@@ -306,6 +320,21 @@ async fn create_message(
     }
     let text = body["content"].as_str().unwrap_or_default();
     let mut message = shared.new_message(channel, &bot(), text);
+    for (index, (name, bytes)) in files.into_iter().enumerate() {
+        let id = number(&message["id"]) + index as u64;
+        let path = format!("attachments/{channel}/{id}/{name}");
+        let mut attached = attachment(id, &path, &name, bytes.len(), png_size(&bytes));
+        attached["title"] = body["attachments"][index]["title"].clone();
+        if let Some(list) = message["attachments"].as_array_mut() {
+            list.push(attached);
+        }
+        for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+            shared
+                .state()
+                .files
+                .insert(format!("{host}/{path}"), bytes.clone());
+        }
+    }
     let original = number(&body["message_reference"]["message_id"]);
     if original != 0 {
         make_reply(
@@ -316,6 +345,48 @@ async fn create_message(
     }
     shared.store_message(channel, message.clone());
     Json(message).into_response()
+}
+
+/// The message itself and the files with their names.
+async fn read_message(request: Request) -> Option<(Value, Vec<(String, Vec<u8>)>)> {
+    let kind = request.headers().get(header::CONTENT_TYPE)?.to_str().ok()?;
+    if !kind.starts_with("multipart/") {
+        let Json(body) = Json::from_request(request, &()).await.ok()?;
+        return Some((body, Vec::new()));
+    }
+    let mut form = Multipart::from_request(request, &()).await.ok()?;
+    let (mut body, mut files) = (Value::Null, Vec::new());
+    while let Some(field) = form.next_field().await.ok()? {
+        match field.file_name().map(str::to_owned) {
+            Some(name) => files.push((name, field.bytes().await.ok()?.to_vec())),
+            None => body = serde_json::from_slice(&field.bytes().await.ok()?).ok()?,
+        }
+    }
+    Some((body, files))
+}
+
+fn file_name(address: &str) -> String {
+    let address = address.trim_start_matches("https://");
+    address.split('?').next().unwrap_or(address).to_owned()
+}
+
+async fn file(
+    State((shared, _)): AppState,
+    Path(address): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let mut state = shared.state();
+    let query = query.unwrap_or_default();
+    state.log.push(format!("GET file {address}?{query}"));
+    // The token must never get here.
+    if headers.contains_key(header::AUTHORIZATION) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match state.files.get(&address) {
+        Some(bytes) => bytes.clone().into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn edit_message(
@@ -581,6 +652,37 @@ pub fn message(id: u64, channel: u64, author: &Value, text: &str) -> Value {
         "pinned": false,
         "type": 0,
     })
+}
+
+/// An attachment for [`MockDiscord::post_with`]. `path` is the one on both
+/// file servers. With a size it is a picture.
+pub fn attachment(
+    id: u64,
+    path: &str,
+    name: &str,
+    bytes: usize,
+    size: Option<(u32, u32)>,
+) -> Value {
+    json!({
+        "id": id.to_string(),
+        "filename": name,
+        "size": bytes,
+        "url": format!("https://cdn.discordapp.com/{path}?ex=1&is=2&hm=3&"),
+        "proxy_url": format!("https://media.discordapp.net/{path}?ex=1&is=2&hm=3&"),
+        "content_type": if size.is_some() { "image/png" } else { "application/octet-stream" },
+        "width": size.map(|size| size.0),
+        "height": size.map(|size| size.1),
+    })
+}
+
+/// Width and height from the start of a PNG file.
+pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let rest = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    let number = |start: usize| {
+        let bytes = rest.get(start..start + 4)?;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    };
+    Some((number(8)?, number(12)?))
 }
 
 /// Turns a message into an answer. Without `original` it was deleted.

@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, ops::Range};
 
-use freephoenix_model::{Message, MessageId, MessageKind, Reply, UserId};
+use freephoenix_model::{Message, MessageId, MessageKind, Reply, Upload, UserId};
 
 /// The messages of one channel without gaps, oldest first, followed by the
 /// ones that are still being sent.
@@ -43,6 +43,7 @@ pub struct Pending {
     pub id: PendingId,
     pub content: String,
     pub reply_to: Option<Reply>,
+    pub files: Vec<Upload>,
     /// Why sending failed. `None` while it is on its way.
     pub error: Option<String>,
 }
@@ -219,9 +220,11 @@ impl Timeline {
         // sent it. Then it takes the place of the first unconfirmed copy.
         let copy = (Some(message.author.id) == me)
             .then(|| {
-                self.pending
-                    .iter()
-                    .position(|it| it.error.is_none() && it.content == message.content)
+                self.pending.iter().position(|it| {
+                    it.error.is_none()
+                        && it.content == message.content
+                        && it.files.len() == message.attachments.len()
+                })
             })
             .flatten();
         let old_len = self.len();
@@ -264,7 +267,12 @@ impl Timeline {
         })
     }
 
-    pub fn add_pending(&mut self, content: String, reply_to: Option<Reply>) -> (PendingId, Splice) {
+    pub fn add_pending(
+        &mut self,
+        content: String,
+        reply_to: Option<Reply>,
+        files: Vec<Upload>,
+    ) -> (PendingId, Splice) {
         let id = PendingId(self.next_pending);
         self.next_pending += 1;
         let index = self.len();
@@ -272,6 +280,7 @@ impl Timeline {
             id,
             content,
             reply_to,
+            files,
             error: None,
         });
         let splice = Splice {
@@ -405,9 +414,9 @@ mod tests {
         check(&mut rows, &timeline, splice);
         let splice = timeline.replace(message(1, 8, "edited"));
         check(&mut rows, &timeline, splice);
-        let (first, splice) = timeline.add_pending("a".into(), None);
+        let (first, splice) = timeline.add_pending("a".into(), None, Vec::new());
         check(&mut rows, &timeline, Some(splice));
-        let (second, splice) = timeline.add_pending("b".into(), None);
+        let (second, splice) = timeline.add_pending("b".into(), None, Vec::new());
         check(&mut rows, &timeline, Some(splice));
         let splice = timeline.insert(message(1, 14, "between"), me);
         check(&mut rows, &timeline, splice);
@@ -427,14 +436,14 @@ mod tests {
         let me = Some(user_id(ME));
         // The event comes before the answer to the request.
         let mut timeline = live(1..1);
-        let (id, _) = timeline.add_pending("hi".into(), None);
+        let (id, _) = timeline.add_pending("hi".into(), None, Vec::new());
         timeline.insert(mine(5, "hi"), me);
         assert_eq!(texts(&timeline), ["hi"]);
         assert_eq!(timeline.confirm_pending(id, mine(5, "hi")), None);
         assert_eq!(texts(&timeline), ["hi"]);
 
         // And the other way round.
-        let (id, _) = timeline.add_pending("again".into(), None);
+        let (id, _) = timeline.add_pending("again".into(), None, Vec::new());
         timeline.confirm_pending(id, mine(6, "again"));
         assert_eq!(timeline.insert(mine(6, "again"), me), None);
         assert_eq!(texts(&timeline), ["hi", "again"]);
@@ -443,7 +452,7 @@ mod tests {
     #[test]
     fn failed_message_can_be_sent_again() {
         let mut timeline = live(1..1);
-        let (id, _) = timeline.add_pending("hi".into(), None);
+        let (id, _) = timeline.add_pending("hi".into(), None, Vec::new());
         timeline.fail_pending(id, "offline".into());
         // The same text written elsewhere is a different message.
         timeline.insert(mine(5, "hi"), Some(user_id(ME)));

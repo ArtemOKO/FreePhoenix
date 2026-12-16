@@ -1,3 +1,6 @@
+mod attached;
+mod uploads;
+
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -7,12 +10,12 @@ use std::{
 
 use freephoenix_model::{
     ChannelId, Connection, Event, Guild, GuildId, Message, MessageId, MessageKind, Permissions,
-    Reply, ReplyPreview, User,
+    Picture, Reply, ReplyPreview, Upload, User,
 };
 use freephoenix_store::{Change, Pending, PendingId, Row, Splice, State, Timeline};
 use gpui_kit::{
     component::{
-        ActiveTheme, Sizable, WindowExt,
+        ActiveTheme, IconName, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::{Escape, InputEvent, MoveUp, Textarea, TextareaState},
         menu::{ContextMenuExt, PopupMenuItem},
@@ -25,6 +28,7 @@ use jiff::{ZonedDateTime, tz::TimeZone};
 
 use crate::{
     Bridge, Command, Page, format,
+    pictures::Pictures,
     rich_text::{Click, ClickListener, Names, RichText, plain_line},
     theme::{ActiveTokens, Tokens},
 };
@@ -42,13 +46,21 @@ const MARK_TIME: Duration = Duration::from_millis(1500);
 /// [`State`], because most events end up here.
 pub struct Feed {
     bridge: Bridge,
+    pictures: Pictures,
     state: State,
     list: Entity<MessageScrollerState>,
     composer: Entity<TextareaState>,
     /// Texts that were typed but not sent, by channel.
     drafts: HashMap<ChannelId, SharedString>,
+    /// Files for the next message.
+    files: Vec<Upload>,
+    draft_files: HashMap<ChannelId, Vec<Upload>>,
+    /// Why a file was not taken.
+    files_note: Option<SharedString>,
     writing: Writing,
     revealed_spoilers: HashSet<(MessageId, u32)>,
+    /// Attachments by their position in the message.
+    revealed_files: HashSet<(MessageId, usize)>,
     /// The message that the user just jumped to.
     marked: Option<MessageId>,
     load_error: Option<SharedString>,
@@ -76,6 +88,17 @@ pub struct OpenChannel(pub ChannelId);
 
 impl EventEmitter<OpenChannel> for Feed {}
 
+/// The user wants to see a picture larger.
+#[derive(Clone)]
+pub struct OpenPicture {
+    pub picture: Picture,
+    /// Where it came from.
+    pub url: String,
+    pub name: SharedString,
+}
+
+impl EventEmitter<OpenPicture> for Feed {}
+
 /// Servers, channels or the connection changed.
 pub struct StructureChanged;
 
@@ -84,6 +107,7 @@ impl EventEmitter<StructureChanged> for Feed {}
 impl Feed {
     pub fn new(
         bridge: Bridge,
+        pictures: Pictures,
         me: User,
         guilds: Vec<Guild>,
         window: &mut Window,
@@ -104,6 +128,7 @@ impl Feed {
         });
         Self {
             bridge,
+            pictures,
             state: State::restore(me, guilds),
             list: cx.new(|cx| {
                 MessageScrollerState::new(0, cx)
@@ -112,8 +137,12 @@ impl Feed {
             }),
             composer,
             drafts: HashMap::new(),
+            files: Vec::new(),
+            draft_files: HashMap::new(),
+            files_note: None,
             writing: Writing::New,
             revealed_spoilers: HashSet::new(),
+            revealed_files: HashSet::new(),
             marked: None,
             load_error: None,
             older_failed: false,
@@ -149,8 +178,15 @@ impl Feed {
         }
         if let Some(old) = old {
             self.keep_draft(old, cx);
+            self.draft_files
+                .insert(old, std::mem::take(&mut self.files));
         }
+        self.files = channel
+            .and_then(|channel| self.draft_files.remove(&channel))
+            .unwrap_or_default();
+        self.files_note = None;
         self.writing = Writing::New;
+        self.pictures.retry_failed();
         self.state.open(channel);
         self.load_error = None;
         self.older_failed = false;
@@ -198,6 +234,11 @@ impl Feed {
             composer.focus(window, cx);
         });
         cx.notify();
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
     }
 
     fn message(&self, id: MessageId) -> Option<&Message> {
@@ -462,6 +503,7 @@ impl Feed {
         &self,
         text: &str,
         message: Option<&Message>,
+        first_spoiler: u32,
         tokens: &Tokens,
         cx: &Context<Self>,
     ) -> Div {
@@ -475,6 +517,7 @@ impl Feed {
             tokens,
             mono_font: cx.theme().mono_font_family.clone(),
             revealed: &self.revealed_spoilers,
+            first_spoiler,
             on_click,
         }
         .render(text)
@@ -557,6 +600,7 @@ impl Feed {
                 }
                 // A request may have failed while there was no connection.
                 if came_online {
+                    self.pictures.retry_failed();
                     self.load_newest(cx);
                 }
                 cx.emit(StructureChanged);
@@ -648,9 +692,11 @@ impl Feed {
             self.save_edit(content, window, cx);
             return;
         }
-        if content.is_empty() {
+        if content.is_empty() && self.files.is_empty() {
             return;
         }
+        let files = std::mem::take(&mut self.files);
+        self.files_note = None;
         let reply = match std::mem::replace(&mut self.writing, Writing::New) {
             Writing::Reply(reply) => Some(reply),
             _ => None,
@@ -658,10 +704,10 @@ impl Feed {
         let reply_to = reply.as_ref().map(|reply| reply.message);
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
-        let (pending, splice) = self
-            .state
-            .timeline_mut(channel)
-            .add_pending(content.clone(), reply);
+        let (pending, splice) =
+            self.state
+                .timeline_mut(channel)
+                .add_pending(content.clone(), reply, files.clone());
         self.splice(channel, Some(splice), cx);
         self.list.update(cx, |list, cx| list.scroll_to_end(cx));
         self.bridge.send(Command::Send {
@@ -669,6 +715,7 @@ impl Feed {
             pending,
             content,
             reply_to,
+            files,
         });
     }
 
@@ -682,6 +729,7 @@ impl Feed {
                 pending,
                 content: message.content,
                 reply_to: message.reply_to.map(|reply| reply.message),
+                files: message.files,
             });
         }
     }
@@ -802,6 +850,12 @@ impl Feed {
         });
         let layout = message_layout(
             (!grouped).then(|| Header {
+                avatar: self.pictures.avatar(
+                    message.author.avatar.as_deref(),
+                    message.author_name(),
+                    tokens.size.avatar,
+                    tokens,
+                ),
                 name: message.author_name(),
                 is_bot: message.author.bot,
                 time: format::clock(&time),
@@ -904,7 +958,12 @@ impl Feed {
         let is_bare = message.content.is_empty()
             && message.attachments.is_empty()
             && message.stickers.is_empty()
-            && message.embed_count == 0;
+            && message.embeds.is_empty();
+        // The address of a picture says nothing when the picture is there.
+        let is_only_address = message
+            .embeds
+            .iter()
+            .any(|embed| embed.is_picture && embed.url.as_deref() == Some(message.content.trim()));
         div()
             .children(
                 message
@@ -912,25 +971,17 @@ impl Feed {
                     .as_ref()
                     .map(|reply| self.render_reply(reply, tokens, cx)),
             )
-            .when(!message.content.is_empty(), |body| {
-                body.child(self.rich_text(&message.content, Some(message), tokens, cx))
+            .when(!message.content.is_empty() && !is_only_address, |body| {
+                body.child(self.rich_text(&message.content, Some(message), 0, tokens, cx))
             })
-            .children(message.attachments.iter().map(|file| {
-                muted(format!(
-                    "Attachment: {} ({})",
-                    file.file_name,
-                    format::file_size(file.size)
-                ))
-            }))
+            .children(self.render_attachments(message, tokens, cx))
             .children(
                 message
                     .stickers
                     .iter()
                     .map(|name| muted(format!("Sticker: {name}"))),
             )
-            .when(message.embed_count > 0, |body| {
-                body.child(muted("Embeds are not shown in this version.".to_owned()))
-            })
+            .children(self.render_embeds(message, tokens, cx))
             .when(is_bare, |body| {
                 body.child(muted("No text is available.".to_owned()))
             })
@@ -972,7 +1023,13 @@ impl Feed {
                     .as_ref()
                     .map(|reply| self.render_reply(reply, tokens, cx)),
             )
-            .child(self.rich_text(&pending.content, None, tokens, cx));
+            .child(self.rich_text(&pending.content, None, 0, tokens, cx))
+            .children(
+                pending
+                    .files
+                    .iter()
+                    .map(|file| format!("{} ({})", file.name, format::file_size(file.size))),
+            );
         let body = match &pending.error {
             None => text.child(small_note("Sending…", tokens)),
             Some(error) => text.child(
@@ -999,6 +1056,12 @@ impl Feed {
             ),
         };
         let header = self.state.me().map(|me| Header {
+            avatar: self.pictures.avatar(
+                me.avatar.as_deref(),
+                me.display_name(),
+                tokens.size.avatar,
+                tokens,
+            ),
             name: me.display_name(),
             is_bot: me.bot,
             time: String::new(),
@@ -1042,6 +1105,7 @@ impl Feed {
                 .text_color(tokens.colors.text_muted)
                 .child("You have no permission to write in this channel.");
         }
+        let this = cx.weak_entity();
         let length = self.composer.read(cx).value().trim().chars().count();
         let left = Message::MAX_CHARS as i64 - length as i64;
         let is_saving = matches!(
@@ -1063,10 +1127,31 @@ impl Feed {
                 }
             }))
             .children(self.render_writing(tokens, cx))
+            .children(self.render_uploads(tokens, cx))
             .child(
-                Textarea::new(&self.composer)
-                    .readonly(is_saving)
-                    .aria_label("Message"),
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(tokens.spacing.small)
+                    .when(self.can_attach(), |line| {
+                        line.child(
+                            Button::new("attach")
+                                .icon(IconName::Plus)
+                                .tooltip("Attach files")
+                                .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))),
+                        )
+                    })
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Textarea::new(&self.composer)
+                                .readonly(is_saving)
+                                .aria_label("Message")
+                                .on_paste(move |item, _, cx| {
+                                    this.update(cx, |this, cx| this.paste(item, cx))
+                                        .unwrap_or(false)
+                                }),
+                        ),
+                    ),
             )
             .when(left < 200, |panel| {
                 panel.child(
@@ -1198,6 +1283,15 @@ impl Render for Feed {
             .flex()
             .flex_col()
             .bg(tokens.colors.background)
+            .when(self.can_attach(), |feed| {
+                feed.drag_over::<ExternalPaths>({
+                    let color = tokens.colors.surface;
+                    move |style, _, _, _| style.bg(color)
+                })
+                .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
+                    this.attach_paths(dropped.paths().to_vec(), cx);
+                }))
+            })
             .children(self.render_header(&tokens))
             .child(self.render_list(&tokens, cx))
             .when(self.state.open_channel().is_some(), |feed| {
@@ -1215,6 +1309,7 @@ impl Feed {
 }
 
 struct Header<'a> {
+    avatar: Div,
     name: &'a str,
     is_bot: bool,
     time: String,
@@ -1225,19 +1320,22 @@ struct Header<'a> {
 fn message_layout(header: Option<Header<'_>>, body: Div, tokens: &Tokens) -> Div {
     let has_header = header.is_some();
     let left = div().w(tokens.size.avatar).flex_none();
-    let left = match &header {
-        Some(header) => left.child(
-            div()
-                .size(tokens.size.avatar)
+    let (left, header) = match header {
+        Some(header) => {
+            let line = div()
                 .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(tokens.colors.selected)
-                .text_color(tokens.colors.text)
-                .child(format::initials(header.name)),
-        ),
-        None => left,
+                .items_baseline()
+                .gap(tokens.spacing.small)
+                .child(
+                    div()
+                        .text_color(tokens.colors.accent)
+                        .child(header.name.to_owned()),
+                )
+                .when(header.is_bot, |line| line.child(small_note("BOT", tokens)))
+                .child(small_note(header.time, tokens));
+            (left.child(header.avatar), Some(line))
+        }
+        None => (left, None),
     };
     div()
         .flex()
@@ -1249,25 +1347,7 @@ fn message_layout(header: Option<Header<'_>>, body: Div, tokens: &Tokens) -> Div
             tokens.spacing.tiny
         })
         .child(left)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .children(header.map(|header| {
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap(tokens.spacing.small)
-                        .child(
-                            div()
-                                .text_color(tokens.colors.accent)
-                                .child(header.name.to_owned()),
-                        )
-                        .when(header.is_bot, |line| line.child(small_note("BOT", tokens)))
-                        .child(small_note(header.time, tokens))
-                }))
-                .child(body),
-        )
+        .child(div().flex_1().min_w_0().children(header).child(body))
 }
 
 fn small_note(text: impl Into<SharedString>, tokens: &Tokens) -> Div {

@@ -228,10 +228,18 @@ impl State {
                 self.sort_guilds();
                 Change::Structure
             }
-            Event::GuildRenamed { guild, name, owner } => {
+            Event::GuildChanged {
+                guild,
+                name,
+                owner,
+                icon,
+                upload_limit,
+            } => {
                 let changed = self.change_guild(guild, |guild| {
                     guild.name = name;
                     guild.owner = owner;
+                    guild.icon = icon;
+                    guild.upload_limit = upload_limit;
                 });
                 self.sort_guilds();
                 changed

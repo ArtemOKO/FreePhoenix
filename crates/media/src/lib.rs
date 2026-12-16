@@ -1,4 +1,10 @@
-//! Image and audio decoding, later voice and video.
+//! Image decoding and the picture cache, later audio, voice and video.
 //!
-//! Empty until stage 1, see `docs/ROADMAP.md`. Code for one operating system
-//! is allowed here and in `freephoenix-platform` only.
+//! Code for one operating system is allowed here and in `freephoenix-platform`
+//! only. Everything here blocks: keep it off the interface thread.
+
+mod disk_cache;
+mod picture;
+
+pub use disk_cache::{DiskCache, PictureKey};
+pub use picture::{Bitmap, DecodeError, decode};

@@ -19,6 +19,7 @@ pub fn user(id: u64) -> User {
         name: format!("user-{id}"),
         global_name: None,
         bot: false,
+        avatar: None,
     }
 }
 
@@ -29,6 +30,8 @@ pub fn guild(id: u64) -> Guild {
         id,
         name: format!("Server {id}"),
         owner: user_id(9_999),
+        icon: None,
+        upload_limit: 1024,
         roles: vec![Role {
             id: id.everyone_role(),
             name: "@everyone".to_owned(),
@@ -66,7 +69,7 @@ pub fn message(channel: u64, id: u64, text: &str) -> Message {
         edited: false,
         attachments: Vec::new(),
         stickers: Vec::new(),
-        embed_count: 0,
+        embeds: Vec::new(),
         reply_to: None,
         mentions: Vec::new(),
         mentioned_roles: Vec::new(),

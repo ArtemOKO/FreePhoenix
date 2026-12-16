@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ChannelId, MessageId, RoleId, User, UserId};
+use crate::{Attachment, ChannelId, Embed, MessageId, RoleId, User, UserId};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -19,7 +19,7 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
     /// Names of the stickers.
     pub stickers: Vec<String>,
-    pub embed_count: usize,
+    pub embeds: Vec<Embed>,
     pub reply_to: Option<Reply>,
     /// The people that the text mentions, with their names.
     pub mentions: Vec<Mention>,
@@ -49,12 +49,6 @@ pub enum MessageKind {
     ThreadCreated,
     /// Notices that this version does not know.
     OtherNotice,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attachment {
-    pub file_name: String,
-    pub size: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

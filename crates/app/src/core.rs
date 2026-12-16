@@ -6,7 +6,7 @@
 
 use std::{
     collections::HashSet,
-    io,
+    fs, io,
     path::PathBuf,
     sync::{Arc, mpsc as std_mpsc},
     thread,
@@ -14,12 +14,14 @@ use std::{
 };
 
 use async_channel::{Receiver, Sender};
-use freephoenix_api::{ApiError, Rest, Session, Update as ApiUpdate};
+use freephoenix_api::{ApiError, Files, NewFile, NewMessage, Rest, Session, Update as ApiUpdate};
 use freephoenix_auth::{SecretToken, SignIn, TokenStore, TokenStoreError};
-use freephoenix_model::{ChannelId, Connection, Event, Message, MessageId};
+use freephoenix_model::{ChannelId, Connection, Event, Message, MessageId, Upload, UploadSource};
 use freephoenix_store::{Cache, CacheError, PendingId};
-use freephoenix_ui::{Bridge, Command, Page, Update};
+use freephoenix_ui::{Bridge, Command, Page, PictureError, Update};
 use tokio::sync::mpsc;
+
+use crate::pictures::Pictures;
 
 /// Messages requested at once.
 const PAGE_SIZE: u16 = 50;
@@ -38,6 +40,7 @@ pub struct Options<S> {
     pub sign_in: S,
     pub tokens: Arc<dyn TokenStore>,
     pub cache_directory: PathBuf,
+    pub files: Files,
 }
 
 /// The running core. It stops when the interface drops its [`Bridge`].
@@ -80,6 +83,11 @@ impl Core {
                     tokens: options.tokens,
                     keyring,
                     cache: open_cache(&options.cache_directory),
+                    pictures: Pictures::new(
+                        options.files,
+                        &options.cache_directory,
+                        updates.clone(),
+                    ),
                     updates,
                     done: done_sender,
                     epoch: 0,
@@ -128,7 +136,7 @@ enum Done {
     TimeToConnect,
     Newest(ChannelId, Result<Vec<Message>, ApiError>),
     Older(ChannelId, Result<Vec<Message>, ApiError>),
-    Sent(ChannelId, PendingId, Result<Message, ApiError>),
+    Sent(ChannelId, PendingId, Result<Message, String>),
     Edited(MessageId, Result<Message, ApiError>),
     Deleted(ChannelId, MessageId, Result<(), ApiError>),
     Notice(String),
@@ -143,6 +151,7 @@ struct Worker<S> {
     tokens: Arc<dyn TokenStore>,
     keyring: std_mpsc::Sender<KeyringJob>,
     cache: Option<Cache>,
+    pictures: Pictures,
     updates: Sender<Update>,
     done: mpsc::UnboundedSender<(u64, Done)>,
     /// Grows when the account changes: older results belong to nobody.
@@ -280,6 +289,7 @@ impl<S: SignIn + 'static> Worker<S> {
             Command::SignOut => {
                 self.delete_token();
                 self.with_cache(Cache::clear);
+                self.pictures.clear();
                 self.sign_out(None).await
             }
             Command::LoadNewest(channel) => self.load_newest(channel).await,
@@ -300,12 +310,25 @@ impl<S: SignIn + 'static> Worker<S> {
                 pending,
                 content,
                 reply_to,
+                files,
             } => {
                 let Some(rest) = self.rest() else {
-                    return self.sent(channel, pending, Err(ApiError::Network)).await;
+                    let error = ApiError::Network.to_string();
+                    return self.sent(channel, pending, Err(error)).await;
                 };
                 self.spawn(async move {
-                    let result = rest.send_message(channel, content, reply_to).await;
+                    let result = match read_files(files).await {
+                        Ok(files) => {
+                            let message = NewMessage {
+                                content,
+                                reply_to,
+                                files,
+                            };
+                            let result = rest.send_message(channel, message).await;
+                            result.map_err(|error| error.to_string())
+                        }
+                        Err(error) => Err(error),
+                    };
                     Done::Sent(channel, pending, result)
                 });
                 Ok(())
@@ -334,6 +357,13 @@ impl<S: SignIn + 'static> Worker<S> {
                 });
                 Ok(())
             }
+            Command::LoadPicture(id) => match self.pictures.load(id) {
+                Some(id) => {
+                    let result = Err(PictureError::Dropped);
+                    self.send(Update::Picture { id, result }).await
+                }
+                None => Ok(()),
+            },
         }
     }
 
@@ -416,7 +446,9 @@ impl<S: SignIn + 'static> Worker<S> {
     async fn connected(&mut self, session: Session, typed: Option<Typed>) -> Result<(), Stopped> {
         tracing::info!("signed in");
         let me = session.me.clone();
-        self.with_cache(|cache| cache.set_account(&me));
+        if self.with_cache(|cache| cache.set_account(&me)) == Some(true) {
+            self.pictures.clear();
+        }
         self.drop_session();
         self.session = Some(session);
         match typed {
@@ -452,9 +484,9 @@ impl<S: SignIn + 'static> Worker<S> {
         &self,
         channel: ChannelId,
         pending: PendingId,
-        result: Result<Message, ApiError>,
+        result: Result<Message, String>,
     ) -> Result<(), Stopped> {
-        let result = result.map(Box::new).map_err(|error| error.to_string());
+        let result = result.map(Box::new);
         self.send(Update::Sent {
             channel,
             pending,
@@ -550,6 +582,25 @@ impl<S: SignIn + 'static> Worker<S> {
             }
         }
     }
+}
+
+/// Errors are texts for the user.
+async fn read_files(files: Vec<Upload>) -> Result<Vec<NewFile>, String> {
+    let read = |file: Upload| {
+        let bytes = match file.source {
+            UploadSource::File(path) => {
+                fs::read(path).map_err(|error| format!("cannot read {}: {error}", file.name))?
+            }
+            UploadSource::Bytes(bytes) => bytes.to_vec(),
+        };
+        Ok(NewFile {
+            name: file.name,
+            bytes,
+        })
+    };
+    tokio::task::spawn_blocking(move || files.into_iter().map(read).collect())
+        .await
+        .unwrap_or_else(|_| Err("the files cannot be read".to_owned()))
 }
 
 /// Waits forever without a session, so that the main loop waits for the rest.

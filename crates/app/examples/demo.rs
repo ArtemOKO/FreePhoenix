@@ -8,9 +8,12 @@
 //! Nothing is stored and nothing goes to the network. With `-- --sign-in` it
 //! starts with the sign-in form; the token is `mock-token-for-tests`.
 
-use std::{env, error::Error, sync::Arc, time::Duration, time::Instant};
+use std::{env, error::Error, io::Cursor, sync::Arc, time::Duration, time::Instant};
 
-use freephoenix_api::mock::{self, MockDiscord};
+use freephoenix_api::{
+    Files,
+    mock::{self, MockDiscord},
+};
 use freephoenix_app::{
     core::{Core, Options},
     window,
@@ -22,6 +25,7 @@ use serde_json::{Value, json};
 const GENERAL: u64 = 101;
 const RULES: u64 = 102;
 const RUST: u64 = 103;
+const PICTURES: u64 = 105;
 
 const FORMATTING: &str = "**bold** *italic* ***both*** __underline__ ~~strike~~ `code` \
     ||a secret 🔥 spoiler|| and https://example.com/a_b_c, \
@@ -52,6 +56,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn Error>> {
         },
         tokens: Arc::new(tokens),
         cache_directory: directory.path().to_owned(),
+        files: Files::new(&server.endpoints()),
     })?;
 
     let server = Arc::new(server);
@@ -62,8 +67,127 @@ fn main() -> Result<std::process::ExitCode, Box<dyn Error>> {
     Ok(exit_without_handlers(success))
 }
 
+const ANNA_AVATAR: &str = "a0e09d6697b11e9c79a89e5e3756ddee";
+const ICON: &str = "b0e09d6697b11e9c79a89e5e3756ddee";
+
 fn anna() -> Value {
-    mock::person(2, "anna", "Anna")
+    let mut anna = mock::person(2, "anna", "Anna");
+    anna["avatar"] = json!(ANNA_AVATAR);
+    anna
+}
+
+/// A PNG file with stripes and a gradient.
+fn picture(width: u32, height: u32, blue: u8) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        let shade = |at: u32, side: u32| (at * 255 / side.max(1)) as u8;
+        let stripe = if (x + y) / 24 % 2 == 0 {
+            blue
+        } else {
+            blue / 2
+        };
+        image::Rgb([shade(x, width), shade(y, height), stripe])
+    });
+    let mut bytes = Cursor::new(Vec::new());
+    if let Err(error) = image.write_to(&mut bytes, image::ImageFormat::Png) {
+        eprintln!("cannot make a picture: {error}");
+    }
+    bytes.into_inner()
+}
+
+/// A message with files: name, content, and the kind that Discord reports.
+fn post_files(server: &MockDiscord, text: &str, files: Vec<(&str, Vec<u8>, &str)>) {
+    server.post_with(PICTURES, &anna(), text, |message| {
+        let list = files.into_iter().zip(1..).map(|((name, bytes, kind), id)| {
+            let path = format!("attachments/{PICTURES}/{}/{id}/{name}", message["id"]);
+            let path = path.replace('"', "");
+            let mut file = mock::attachment(id, &path, name, bytes.len(), mock::png_size(&bytes));
+            file["content_type"] = json!(kind);
+            server.add_file(&format!("https://media.discordapp.net/{path}"), bytes);
+            file
+        });
+        message["attachments"] = list.collect();
+    });
+}
+
+fn fill_pictures(server: &MockDiscord) {
+    let cdn = "https://cdn.discordapp.com";
+    server.add_file(
+        &format!("{cdn}/avatars/2/{ANNA_AVATAR}.webp"),
+        picture(128, 128, 200),
+    );
+    server.add_file(&format!("{cdn}/icons/1/{ICON}.webp"), picture(128, 128, 90));
+    post_files(
+        server,
+        "Large, tall and tiny",
+        vec![
+            ("large.png", picture(2400, 1200, 220), "image/png"),
+            ("tall.png", picture(200, 900, 120), "image/png"),
+            ("tiny.png", picture(40, 30, 250), "image/png"),
+        ],
+    );
+    post_files(
+        server,
+        "Under a spoiler, animated, a video and a file",
+        vec![
+            ("SPOILER_secret.png", picture(300, 200, 10), "image/png"),
+            ("moving.gif", picture(300, 200, 160), "image/gif"),
+            ("film.mp4", picture(320, 180, 60), "video/mp4"),
+            ("notes.txt", b"hello".to_vec(), "text/plain"),
+        ],
+    );
+    server.post_with(PICTURES, &boris(), "Нет на сервере", |message| {
+        message["attachments"] = json!([mock::attachment(
+            9,
+            "attachments/1/2/gone.png",
+            "gone.png",
+            9,
+            Some((300, 80))
+        )]);
+    });
+    let proxy = "https://images-ext-1.discordapp.net/external/demo/https/example.com/a.png";
+    server.add_file(proxy, picture(1200, 630, 180));
+    server.post_with(
+        PICTURES,
+        &boris(),
+        "https://example.com/article",
+        |message| {
+            message["embeds"] = json!([{
+                "type": "article",
+                "url": "https://example.com/article",
+                "provider": { "name": "Example" },
+                "title": "An article about **phoenixes**",
+                "description": "They live long.",
+                "color": 0x3498db,
+                "thumbnail": { "url": "https://example.com/a.png", "proxy_url": proxy,
+                               "width": 1200, "height": 630 },
+            }]);
+        },
+    );
+    server.post_with(PICTURES, &boris(), "", |message| {
+        message["embeds"] = json!([{
+            "type": "rich",
+            "title": "Отчёт бота",
+            "description": "С *разметкой*, `кодом` и ||спойлером||\n- пункт",
+            "color": 0x2ecc71,
+            "author": { "name": "Build bot", "icon_url": proxy, "proxy_icon_url": proxy },
+            "thumbnail": { "url": proxy, "proxy_url": proxy, "width": 1200, "height": 630 },
+            "fields": [
+                { "name": "Linux", "value": "**passed**", "inline": true },
+                { "name": "Windows", "value": "**passed**", "inline": true },
+                { "name": "Notes", "value": "One field on a line of its own", "inline": false },
+            ],
+            "footer": { "text": "Footer" },
+            "timestamp": "2026-01-01T12:00:00.000000+00:00",
+        }]);
+    });
+    server.post_with(PICTURES, &anna(), "https://example.com/a.png", |message| {
+        message["embeds"] = json!([{
+            "type": "image",
+            "url": "https://example.com/a.png",
+            "thumbnail": { "url": "https://example.com/a.png", "proxy_url": proxy,
+                           "width": 1200, "height": 630 },
+        }]);
+    });
 }
 
 fn boris() -> Value {
@@ -76,7 +200,7 @@ fn fill(server: &MockDiscord) {
     let mut read_only = mock::channel(RULES, 0, "rules", 0, None);
     read_only["permission_overwrites"] =
         json!([{ "id": "1", "type": 0, "allow": "0", "deny": "2048" }]);
-    server.add_guild(mock::guild(
+    let mut guild = mock::guild(
         1,
         "FreePhoenix test",
         vec![
@@ -90,11 +214,17 @@ fn fill(server: &MockDiscord) {
                 1,
                 Some(100),
             ),
-            mock::channel(104, 15, "forum", 2, Some(100)),
+            mock::channel(PICTURES, 0, "pictures", 2, Some(100)),
+            mock::channel(104, 15, "forum", 3, Some(100)),
             mock::channel(110, 4, "Voice channels", 1, None),
             mock::channel(111, 2, "Lounge", 0, Some(110)),
         ],
-    ));
+    );
+    guild["icon"] = json!(ICON);
+    // Attach files, besides the usual ones.
+    guild["roles"][0]["permissions"] = json!("101376");
+    server.add_guild(guild);
+    fill_pictures(server);
     server.add_guild(mock::guild(
         2,
         "Игры и музыка",

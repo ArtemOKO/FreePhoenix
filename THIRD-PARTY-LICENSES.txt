@@ -9648,6 +9648,7 @@ Used by:
   - freephoenix-api 0.1.0 (https://github.com/ArtemOKO/FreePhoenix)
   - freephoenix 0.1.0 (https://github.com/ArtemOKO/FreePhoenix)
   - freephoenix-auth 0.1.0 (https://github.com/ArtemOKO/FreePhoenix)
+  - freephoenix-media 0.1.0 (https://github.com/ArtemOKO/FreePhoenix)
   - freephoenix-model 0.1.0 (https://github.com/ArtemOKO/FreePhoenix)
   - freephoenix-platform 0.1.0 (https://github.com/ArtemOKO/FreePhoenix)
   - freephoenix-store 0.1.0 (https://github.com/ArtemOKO/FreePhoenix)

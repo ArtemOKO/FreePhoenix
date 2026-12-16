@@ -7,7 +7,9 @@
 
 pub mod bot;
 mod convert;
+mod crypto;
 mod error;
+mod files;
 #[cfg(feature = "mock")]
 pub mod mock;
 
@@ -18,6 +20,7 @@ use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
 pub use error::ApiError;
+pub use files::Files;
 
 /// The most messages that Discord returns at once.
 pub const MAX_PAGE: u16 = 100;
@@ -33,13 +36,11 @@ pub trait Rest: Send + Sync {
         limit: u16,
     ) -> BoxFuture<'_, Result<Vec<Message>, ApiError>>;
 
-    /// Sends a text message and returns it as Discord stored it. `reply_to`
-    /// is a message of the same channel.
+    /// Sends a message and returns it as Discord stored it.
     fn send_message(
         &self,
         channel: ChannelId,
-        content: String,
-        reply_to: Option<MessageId>,
+        message: NewMessage,
     ) -> BoxFuture<'_, Result<Message, ApiError>>;
 
     /// Replaces the text of an own message.
@@ -55,6 +56,21 @@ pub trait Rest: Send + Sync {
         channel: ChannelId,
         message: MessageId,
     ) -> BoxFuture<'_, Result<(), ApiError>>;
+}
+
+/// Must have a text or a file.
+#[derive(Clone, Default)]
+pub struct NewMessage {
+    pub content: String,
+    /// A message of the same channel.
+    pub reply_to: Option<MessageId>,
+    pub files: Vec<NewFile>,
+}
+
+#[derive(Clone)]
+pub struct NewFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
 }
 
 /// A signed-in account. Dropping it closes the connection.
@@ -81,4 +97,7 @@ pub struct Endpoints {
     pub rest: Option<String>,
     /// Full address that starts with `ws://`.
     pub gateway: Option<String>,
+    /// Host and port of an HTTP server without TLS that has the files of all
+    /// other servers under `/files/{host}/{path}`.
+    pub files: Option<String>,
 }

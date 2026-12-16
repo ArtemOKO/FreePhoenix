@@ -2,17 +2,21 @@
 //! not use.
 
 use freephoenix_model as model;
+use model::{Picture, PictureKind};
 use twilight_model::{
     channel::{
-        Channel, ChannelType, Message,
-        message::MessageType,
+        Attachment, AttachmentFlags, Channel, ChannelType, Message,
+        message::{Embed, MessageType},
         permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     },
     gateway::{event::Event, payload::incoming::GuildCreate},
-    guild::{Guild, Role},
+    guild::{Guild, PremiumTier, Role},
     id::Id,
     user::{CurrentUser, User},
+    util::ImageHash,
 };
+
+use crate::files::is_discord_file;
 
 // Both sides hold a non-zero 64-bit number, only the types differ.
 fn snowflake<T>(id: Id<T>) -> model::Snowflake {
@@ -29,6 +33,7 @@ pub fn user(user: &User) -> model::User {
         name: user.name.clone(),
         global_name: user.global_name.clone(),
         bot: user.bot,
+        avatar: user.avatar.map(|hash| avatar(user.id, hash)),
     }
 }
 
@@ -38,6 +43,7 @@ pub fn current_user(user: &CurrentUser) -> model::User {
         name: user.name.clone(),
         global_name: user.global_name.clone(),
         bot: user.bot,
+        avatar: user.avatar.map(|hash| avatar(user.id, hash)),
     }
 }
 
@@ -74,20 +80,13 @@ pub fn message(message: Message) -> model::Message {
         content: message.content,
         sent_at_ms: message.timestamp.as_micros() / 1000,
         edited: message.edited_timestamp.is_some(),
-        attachments: message
-            .attachments
-            .into_iter()
-            .map(|attachment| model::Attachment {
-                file_name: attachment.filename,
-                size: attachment.size,
-            })
-            .collect(),
+        attachments: message.attachments.into_iter().map(attachment).collect(),
         stickers: message
             .sticker_items
             .into_iter()
             .map(|sticker| sticker.name)
             .collect(),
-        embed_count: message.embeds.len(),
+        embeds: message.embeds.into_iter().map(embed).collect(),
         reply_to,
         mentions: message
             .mentions
@@ -100,6 +99,136 @@ pub fn message(message: Message) -> model::Message {
             .collect(),
         mentioned_roles: roles(&message.mention_roles),
         mentions_everyone: message.mention_everyone,
+    }
+}
+
+fn avatar<T>(user: Id<T>, hash: ImageHash) -> String {
+    format!("https://cdn.discordapp.com/avatars/{user}/{hash}.webp")
+}
+
+fn guild_icon<T>(guild: Id<T>, hash: ImageHash) -> String {
+    format!("https://cdn.discordapp.com/icons/{guild}/{hash}.webp")
+}
+
+/// The biggest file for accounts without Nitro.
+fn upload_limit(tier: PremiumTier) -> u64 {
+    let megabytes = match tier {
+        PremiumTier::Tier2 => 50,
+        PremiumTier::Tier3 => 100,
+        _ => 10,
+    };
+    megabytes * 1024 * 1024
+}
+
+fn attachment(attachment: Attachment) -> model::Attachment {
+    let kind = match attachment.content_type.as_deref() {
+        Some("image/gif") => Some(PictureKind::Animated),
+        Some(kind) if kind.starts_with("image/svg") => None,
+        Some(kind) if kind.starts_with("image/") => Some(PictureKind::Still),
+        Some(kind) if kind.starts_with("video/") => Some(PictureKind::Video),
+        _ => None,
+    };
+    // Discord replaces other than Latin letters in the name and keeps the
+    // original one in the title.
+    let file_name = match attachment.title.filter(|title| !title.is_empty()) {
+        Some(title) => match attachment.filename.rsplit_once('.') {
+            Some((_, extension)) => format!("{title}.{extension}"),
+            None => title,
+        },
+        None => attachment.filename.clone(),
+    };
+    model::Attachment {
+        file_name,
+        size: attachment.size,
+        description: attachment.description.filter(|it| !it.is_empty()),
+        picture: kind
+            .zip(attachment.width.zip(attachment.height))
+            .filter(|_| is_discord_file(&attachment.proxy_url))
+            .map(|(kind, (width, height))| Picture {
+                url: attachment.proxy_url,
+                width: width.try_into().unwrap_or(u32::MAX),
+                height: height.try_into().unwrap_or(u32::MAX),
+                kind,
+            }),
+        url: attachment.url,
+        spoiler: attachment.filename.starts_with("SPOILER_")
+            || attachment
+                .flags
+                .is_some_and(|flags| flags.contains(AttachmentFlags::IS_SPOILER)),
+    }
+}
+
+/// Bots and sites choose these addresses, so they can be anything.
+fn web_address(url: Option<String>) -> Option<String> {
+    url.filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+}
+
+/// A picture of an embed. Without Discord's proxy it is not shown.
+fn embed_picture(
+    proxy_url: Option<String>,
+    width: Option<u64>,
+    height: Option<u64>,
+    kind: PictureKind,
+) -> Option<Picture> {
+    let size = |size: Option<u64>, usual: u32| match size {
+        None | Some(0) => usual,
+        Some(size) => size.try_into().unwrap_or(u32::MAX),
+    };
+    Some(Picture {
+        url: proxy_url.filter(|url| is_discord_file(url))?,
+        width: size(width, 400),
+        height: size(height, 300),
+        kind,
+    })
+}
+
+fn embed(embed: Embed) -> model::Embed {
+    let is_picture = matches!(embed.kind.as_str(), "image" | "gifv");
+    let thumbnail_kind = match embed.kind.as_str() {
+        "gifv" => PictureKind::Animated,
+        _ if embed.video.is_some() => PictureKind::Video,
+        _ => PictureKind::Still,
+    };
+    let mut thumbnail = embed
+        .thumbnail
+        .and_then(|it| embed_picture(it.proxy_url, it.width, it.height, thumbnail_kind));
+    let mut picture = embed
+        .image
+        .and_then(|it| embed_picture(it.proxy_url, it.width, it.height, PictureKind::Still));
+    // Discord calls the only picture of these a thumbnail.
+    if picture.is_none() && (is_picture || embed.video.is_some() || embed.kind == "article") {
+        picture = thumbnail.take();
+    }
+    let icon = |url: Option<String>| url.filter(|url| is_discord_file(url));
+    model::Embed {
+        is_picture: is_picture && picture.is_some(),
+        url: web_address(embed.url),
+        provider: embed.provider.and_then(|provider| provider.name),
+        author: embed.author.map(|author| model::EmbedLine {
+            text: author.name,
+            url: web_address(author.url),
+            icon: icon(author.proxy_icon_url),
+        }),
+        title: embed.title,
+        description: embed.description,
+        color: embed.color,
+        fields: embed
+            .fields
+            .into_iter()
+            .map(|field| model::EmbedField {
+                name: field.name,
+                value: field.value,
+                inline: field.inline,
+            })
+            .collect(),
+        picture,
+        thumbnail,
+        footer: embed.footer.map(|footer| model::EmbedLine {
+            text: footer.text,
+            url: None,
+            icon: icon(footer.proxy_icon_url),
+        }),
+        sent_at_ms: embed.timestamp.map(|time| time.as_micros() / 1000),
     }
 }
 
@@ -170,6 +299,8 @@ fn guild(guild: Guild, me: model::UserId) -> model::Guild {
         id,
         name: guild.name,
         owner: model::UserId(snowflake(guild.owner_id)),
+        icon: guild.icon.map(|hash| guild_icon(guild.id, hash)),
+        upload_limit: upload_limit(guild.premium_tier),
         roles: guild.roles.into_iter().map(role).collect(),
         channels: guild
             .channels
@@ -199,8 +330,10 @@ pub fn event(event: Event, me: model::UserId) -> Option<model::Event> {
             GuildCreate::Available(it) => model::Event::GuildAvailable(Box::new(guild(it, me))),
             GuildCreate::Unavailable(_) => return None,
         },
-        Event::GuildUpdate(update) => model::Event::GuildRenamed {
+        Event::GuildUpdate(update) => model::Event::GuildChanged {
             guild: model::GuildId(snowflake(update.id)),
+            icon: update.icon.map(|hash| guild_icon(update.id, hash)),
+            upload_limit: upload_limit(update.premium_tier),
             name: update.0.name,
             owner: model::UserId(snowflake(update.0.owner_id)),
         },

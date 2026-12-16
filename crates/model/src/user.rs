@@ -10,6 +10,8 @@ pub struct User {
     /// The name people chose to show, if it differs from the unique one.
     pub global_name: Option<String>,
     pub bot: bool,
+    /// The address of the avatar, if there is one.
+    pub avatar: Option<String>,
 }
 
 impl User {

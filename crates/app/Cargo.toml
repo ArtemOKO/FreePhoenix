@@ -16,6 +16,7 @@ workspace = true
 async-channel.workspace = true
 freephoenix-api.workspace = true
 freephoenix-auth.workspace = true
+freephoenix-media.workspace = true
 freephoenix-model.workspace = true
 freephoenix-platform.workspace = true
 freephoenix-store.workspace = true
@@ -32,6 +33,7 @@ image.workspace = true
 [dev-dependencies]
 freephoenix-api = { workspace = true, features = ["mock"] }
 gpui-kit = { workspace = true, features = ["driver"] }
+image.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 

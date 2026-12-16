@@ -139,6 +139,8 @@ pub struct RichText<'a> {
     pub mono_font: SharedString,
     /// Spoilers that the user opened.
     pub revealed: &'a HashSet<(MessageId, u32)>,
+    /// Added to the numbers of the spoilers in this text.
+    pub first_spoiler: u32,
     pub on_click: ClickListener,
 }
 
@@ -245,7 +247,8 @@ impl RichText<'_> {
         let mut line = Line::default();
         for span in spans {
             let start = line.text.len();
-            let hidden = span.spoiler.filter(|number| {
+            let spoiler = span.spoiler.map(|number| self.first_spoiler + number);
+            let hidden = spoiler.filter(|number| {
                 self.names
                     .message
                     .is_none_or(|message| !self.revealed.contains(&(message.id, *number)))

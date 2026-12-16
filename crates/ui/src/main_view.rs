@@ -14,20 +14,25 @@ use gpui_kit::{
 
 use crate::{
     Bridge, Command, Update,
-    feed::{Feed, OpenChannel, StructureChanged},
+    feed::{Feed, OpenChannel, OpenPicture, StructureChanged},
     format,
+    pictures::{Look, Pictures},
     theme::{ActiveTokens, Tokens},
 };
 
 /// Servers on the left, then the channels of one of them, then the messages.
 pub struct MainView {
     bridge: Bridge,
+    pictures: Pictures,
     feed: Entity<Feed>,
+    /// The picture that covers everything else.
+    opened: Option<OpenPicture>,
+    viewer_focus: FocusHandle,
     guild: Option<GuildId>,
     /// The channel to return to on each server.
     last_channels: HashMap<GuildId, ChannelId>,
     notice: Option<SharedString>,
-    _events: [Subscription; 2],
+    _events: [Subscription; 4],
 }
 
 impl MainView {
@@ -38,7 +43,17 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let feed = cx.new(|cx| Feed::new(bridge.clone(), me, guilds, window, cx));
+        let pictures = Pictures::new(bridge.clone(), window.scale_factor());
+        let feed = {
+            let (bridge, pictures) = (bridge.clone(), pictures.clone());
+            cx.new(|cx| Feed::new(bridge, pictures, me, guilds, window, cx))
+        };
+        let open = cx.subscribe_in(&feed, window, |this, _, event: &OpenPicture, window, cx| {
+            this.opened = Some(event.clone());
+            this.viewer_focus.focus(window, cx);
+            cx.notify();
+        });
+        let release = cx.on_release(|this, cx| this.pictures.clear(cx));
         let events = cx.subscribe_in(
             &feed,
             window,
@@ -57,11 +72,14 @@ impl MainView {
         });
         let mut this = Self {
             bridge,
+            pictures,
             feed,
+            opened: None,
+            viewer_focus: cx.focus_handle(),
             guild: None,
             last_channels: HashMap::new(),
             notice: None,
-            _events: [events, links],
+            _events: [events, links, open, release],
         };
         this.choose_guild_if_needed(window, cx);
         this
@@ -83,6 +101,7 @@ impl MainView {
                 result,
             } => feed.sent(channel, pending, result, cx),
             Update::Edited { message, result } => feed.edited(message, result, window, cx),
+            Update::Picture { id, result } => self.pictures.loaded(&id, result, window, cx),
             Update::Notice(text) => {
                 self.notice = Some(text.into());
                 cx.notify();
@@ -160,6 +179,9 @@ impl MainView {
                 let id = guild.id;
                 let name = SharedString::from(guild.name.clone());
                 let selected = self.guild == Some(id);
+                let side = tokens.size.server_button;
+                let icon = guild.icon.as_ref();
+                let icon = icon.map(|url| self.pictures.get(url, size(side, side)));
                 let unread = !selected && state.is_guild_unread(guild);
                 div()
                     .relative()
@@ -181,7 +203,13 @@ impl MainView {
                                     .bg(tokens.colors.surface)
                                     .hover(|style| style.bg(tokens.colors.hover)),
                             })
-                            .child(format::initials(&guild.name))
+                            .child(match icon {
+                                Some(Look::Ready(image)) => img(image)
+                                    .size_full()
+                                    .rounded(tokens.radius.panel)
+                                    .into_any_element(),
+                                _ => format::initials(&guild.name).into_any_element(),
+                            })
                             .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_guild(id, window, cx);
@@ -359,6 +387,99 @@ impl MainView {
     }
 }
 
+impl MainView {
+    fn close_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened = None;
+        self.feed.update(cx, |feed, cx| feed.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The opened picture over everything else.
+    fn render_viewer(
+        &self,
+        tokens: &Tokens,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let opened = self.opened.as_ref()?;
+        let picture = &opened.picture;
+        let space = window.viewport_size();
+        // The line with the buttons is under the picture.
+        let (width, height) = picture.fit(
+            (space.width - tokens.spacing.large * 2.).into(),
+            (space.height - tokens.spacing.large * 4.).into(),
+        );
+        // Changing the size of the window must not ask for a new picture every
+        // time.
+        let wanted = |side: f32, whole: u32| px((side / 256.).ceil() * 256.).min(px(whole as f32));
+        let look = self.pictures.get(
+            &picture.url,
+            size(wanted(width, picture.width), wanted(height, picture.height)),
+        );
+        let place = div()
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .items_center()
+            .justify_center();
+        let url = opened.url.clone();
+        Some(
+            div()
+                .id("viewer")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .track_focus(&self.viewer_focus)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(tokens.spacing.medium)
+                .bg(tokens.colors.backdrop)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.close_picture(window, cx);
+                    }
+                }))
+                .on_click(cx.listener(|this, _, window, cx| this.close_picture(window, cx)))
+                .child(match look {
+                    Look::Ready(image) => {
+                        place.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                    }
+                    Look::Loading => place.child("Loading…"),
+                    Look::Failed => place.child("The picture cannot be loaded."),
+                })
+                .child(
+                    div()
+                        .max_w_full()
+                        .px(tokens.spacing.large)
+                        .flex()
+                        .items_center()
+                        .gap(tokens.spacing.small)
+                        .child(div().min_w_0().truncate().child(opened.name.clone()))
+                        .child(
+                            Button::new("open-in-browser")
+                                .label("Open in browser")
+                                .small()
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.open_url(&url);
+                                }),
+                        )
+                        .child(
+                            Button::new("close-picture")
+                                .label("Close")
+                                .small()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_picture(window, cx);
+                                })),
+                        ),
+                ),
+        )
+    }
+}
+
 fn unread_mark(tokens: &Tokens) -> Div {
     div()
         .size(tokens.size.unread_mark)
@@ -368,10 +489,12 @@ fn unread_mark(tokens: &Tokens) -> Div {
 }
 
 impl Render for MainView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = cx.tokens().clone();
+        self.pictures.start_frame(window.scale_factor());
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .children(self.render_notice(&tokens, cx))
@@ -384,5 +507,6 @@ impl Render for MainView {
                     .child(self.render_channels(&tokens, cx))
                     .child(div().flex_1().min_w_0().h_full().child(self.feed.clone())),
             )
+            .children(self.render_viewer(&tokens, window, cx))
     }
 }

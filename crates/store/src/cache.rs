@@ -7,7 +7,7 @@ use crate::{Change, State};
 
 /// Grows when the tables or the stored types change. Older files are deleted:
 /// Discord still has everything in them.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 const FILE: &str = "cache.sqlite3";
 
@@ -104,9 +104,11 @@ impl Cache {
         }))
     }
 
-    /// Remembers whose data this is. Data of another account is deleted.
-    pub fn set_account(&mut self, me: &User) -> Result<(), CacheError> {
-        if self.load_account()?.is_some_and(|old| old.id != me.id) {
+    /// Remembers whose data this is. Data of another account is deleted, then
+    /// the result is `true`.
+    pub fn set_account(&mut self, me: &User) -> Result<bool, CacheError> {
+        let is_other = self.load_account()?.is_some_and(|old| old.id != me.id);
+        if is_other {
             self.clear()?;
         }
         let transaction = self.db.transaction()?;
@@ -116,7 +118,7 @@ impl Cache {
             [serde_json::to_string(me)?],
         )?;
         transaction.commit()?;
-        Ok(())
+        Ok(is_other)
     }
 
     /// Deletes everything, for signing out.
@@ -179,7 +181,7 @@ impl Cache {
                     self.remove_guild(&guild)?;
                 }
             }
-            Event::GuildRenamed { guild: id, .. }
+            Event::GuildChanged { guild: id, .. }
             | Event::MyRolesChanged { guild: id, .. }
             | Event::RoleChanged { guild: id, .. }
             | Event::RoleRemoved { guild: id, .. }
@@ -330,10 +332,12 @@ mod tests {
             cache
                 .apply(&Event::GuildAvailable(Box::new(guild.clone())), |_| false)
                 .unwrap();
-            let renamed = Event::GuildRenamed {
+            let renamed = Event::GuildChanged {
                 guild: guild.id,
                 name: "New name".into(),
                 owner: guild.owner,
+                icon: None,
+                upload_limit: guild.upload_limit,
             };
             cache.apply(&renamed, |_| false).unwrap();
             cache

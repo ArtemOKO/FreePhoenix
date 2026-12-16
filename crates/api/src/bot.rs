@@ -1,6 +1,6 @@
 //! Connects with a bot token, the way Discord allows for other clients.
 
-use std::sync::{Arc, Once};
+use std::{sync::Arc, time::Duration};
 
 use freephoenix_model::{ChannelId, Connection, Event, Message, MessageId, User};
 use futures_util::{FutureExt, future::BoxFuture};
@@ -10,13 +10,22 @@ use twilight_gateway::{
     error::ReceiveMessageErrorType,
 };
 use twilight_http::Client;
-use twilight_model::gateway::{CloseCode, event::Event as RawEvent};
+use twilight_http_ratelimiting::RateLimiter;
+use twilight_model::{
+    gateway::{CloseCode, event::Event as RawEvent},
+    http::attachment::Attachment,
+};
 
-use crate::{ApiError, Endpoints, MAX_PAGE, Rest, Session, Update, convert};
+use crate::{
+    ApiError, Endpoints, MAX_PAGE, NewFile, NewMessage, Rest, Session, Update, convert, crypto,
+};
 
 /// Enough for a burst of servers at the start. When the reader is slower, the
 /// gateway waits for it.
 const UPDATE_BUFFER: usize = 256;
+
+/// A large file over a slow connection takes its time.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// twilight doubles the delay after each failed attempt up to four minutes.
 /// After this many we start over, so that the client is back soon after the
@@ -48,13 +57,21 @@ const WANTED_EVENTS: EventTypeFlags = EventTypeFlags::READY
 /// the live connection is still being made then and reports through
 /// [`Session::updates`].
 pub async fn connect(token: &str, endpoints: &Endpoints) -> Result<Session, ApiError> {
-    install_crypto_provider();
+    crypto::install_provider();
 
-    let mut client = Client::builder().token(token.to_owned());
-    if let Some(host) = &endpoints.rest {
-        client = client.proxy(host.clone(), true);
-    }
-    let client = Arc::new(client.build());
+    // Both clients have to count their requests together.
+    let limiter = RateLimiter::default();
+    let new_client = || {
+        let client = Client::builder()
+            .token(token.to_owned())
+            .ratelimiter(Some(limiter.clone()));
+        match &endpoints.rest {
+            Some(host) => client.proxy(host.clone(), true),
+            None => client,
+        }
+    };
+    let client = Arc::new(new_client().build());
+    let upload_client = new_client().timeout(UPLOAD_TIMEOUT).build();
     let me = convert::current_user(&client.current_user().await?.model().await?);
 
     let (sender, updates) = mpsc::channel(UPDATE_BUFFER);
@@ -66,27 +83,37 @@ pub async fn connect(token: &str, endpoints: &Endpoints) -> Result<Session, ApiE
     ));
     Ok(Session {
         me,
-        rest: Arc::new(BotRest { client }),
+        rest: Arc::new(BotRest {
+            client,
+            upload_client,
+        }),
         updates,
     })
 }
 
-/// rustls cannot choose between its implementations when a program contains
-/// several, so it has to be told once.
-///
-/// `ring` is marked as deprecated for having no post-quantum key exchange. The
-/// alternative, aws-lc, is a large C library with its own build tools.
-#[allow(deprecated)]
-fn install_crypto_provider() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // Fails only if one is installed already, which is just as good.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+/// Discord accepts only these letters, like twilight.
+fn ascii_name(name: &str) -> String {
+    let is_allowed = |it: char| it.is_ascii_alphanumeric() || matches!(it, '.' | '-' | '_');
+    name.chars()
+        .map(|it| if is_allowed(it) { it } else { '_' })
+        .collect()
+}
+
+fn attachment((index, file): (usize, NewFile)) -> Attachment {
+    let name = ascii_name(&file.name);
+    let title = (name != file.name).then(|| {
+        let stem = file.name.rsplit_once('.').map(|(stem, _)| stem);
+        stem.unwrap_or(&file.name).to_owned()
     });
+    let mut attachment = Attachment::from_bytes(name, file.bytes, index as u64);
+    attachment.title = title;
+    attachment
 }
 
 struct BotRest {
     client: Arc<Client>,
+    /// The same, but it waits longer.
+    upload_client: Client,
 }
 
 impl Rest for BotRest {
@@ -113,15 +140,26 @@ impl Rest for BotRest {
     fn send_message(
         &self,
         channel: ChannelId,
-        content: String,
-        reply_to: Option<MessageId>,
+        message: NewMessage,
     ) -> BoxFuture<'_, Result<Message, ApiError>> {
         async move {
-            let mut request = self
-                .client
+            let files: Vec<_> = message
+                .files
+                .into_iter()
+                .enumerate()
+                .map(attachment)
+                .collect();
+            let client = match files.is_empty() {
+                true => &self.client,
+                false => &self.upload_client,
+            };
+            let mut request = client
                 .create_message(convert::id(channel.0))
-                .content(&content);
-            if let Some(original) = reply_to {
+                .attachments(&files);
+            if !message.content.is_empty() {
+                request = request.content(&message.content);
+            }
+            if let Some(original) = message.reply_to {
                 request = request.reply(convert::id(original.0));
             }
             Ok(convert::message(request.await?.model().await?))

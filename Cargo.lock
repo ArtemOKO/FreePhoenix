@@ -729,6 +729,7 @@ dependencies = [
  "matchit",
  "memchr",
  "mime",
+ "multer",
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
@@ -2127,6 +2128,7 @@ dependencies = [
  "async-channel",
  "freephoenix-api",
  "freephoenix-auth",
+ "freephoenix-media",
  "freephoenix-model",
  "freephoenix-platform",
  "freephoenix-store",
@@ -2150,6 +2152,10 @@ dependencies = [
  "freephoenix-api",
  "freephoenix-model",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "rustls",
  "serde_json",
  "thiserror 2.0.21",
@@ -2157,6 +2163,7 @@ dependencies = [
  "tracing",
  "twilight-gateway",
  "twilight-http",
+ "twilight-http-ratelimiting",
  "twilight-model",
  "zstd",
 ]
@@ -2174,6 +2181,12 @@ dependencies = [
 [[package]]
 name = "freephoenix-media"
 version = "0.1.0"
+dependencies = [
+ "image",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "freephoenix-model"
@@ -2212,10 +2225,12 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "freephoenix-auth",
+ "freephoenix-media",
  "freephoenix-model",
  "freephoenix-platform",
  "freephoenix-store",
  "gpui-kit",
+ "image",
  "jiff 1.1.1",
 ]
 
@@ -4738,6 +4753,23 @@ checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "multer"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b"
+dependencies = [
+ "bytes",
+ "encoding_rs",
+ "futures-util",
+ "http",
+ "httparse",
+ "memchr",
+ "mime",
+ "spin 0.9.9",
+ "version_check",
 ]
 
 [[package]]

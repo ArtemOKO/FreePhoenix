@@ -20,12 +20,17 @@ mock = ["dep:axum", "dep:serde_json", "dep:zstd"]
 [dependencies]
 freephoenix-model.workspace = true
 futures-util.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
 rustls.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 twilight-gateway.workspace = true
 twilight-http.workspace = true
+twilight-http-ratelimiting.workspace = true
 twilight-model.workspace = true
 
 axum = { workspace = true, optional = true }

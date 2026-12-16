@@ -11,10 +11,12 @@ pub enum Event {
         guilds: Vec<GuildId>,
     },
     GuildAvailable(Box<Guild>),
-    GuildRenamed {
+    GuildChanged {
         guild: GuildId,
         name: String,
         owner: UserId,
+        icon: Option<String>,
+        upload_limit: u64,
     },
     /// The account is no longer on the server. A server that is only down for
     /// a while is not reported.

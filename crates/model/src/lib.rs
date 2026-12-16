@@ -8,6 +8,7 @@ mod event;
 mod guild;
 mod id;
 pub mod markup;
+mod media;
 mod message;
 mod permissions;
 mod snowflake;
@@ -17,7 +18,10 @@ pub use channel::{Channel, ChannelKind, Overwrite, OverwriteTarget};
 pub use event::{Connection, Event};
 pub use guild::{Guild, Role};
 pub use id::{ChannelId, GuildId, MessageId, RoleId, UserId};
-pub use message::{Attachment, Mention, Message, MessageKind, Reply, ReplyPreview};
+pub use media::{
+    Attachment, Embed, EmbedField, EmbedLine, Picture, PictureKind, Upload, UploadSource,
+};
+pub use message::{Mention, Message, MessageKind, Reply, ReplyPreview};
 pub use permissions::Permissions;
 pub use snowflake::{ParseSnowflakeError, Snowflake};
 pub use user::User;

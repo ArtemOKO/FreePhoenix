@@ -16,6 +16,7 @@ impl Permissions {
     pub const SEND_MESSAGES: Self = Self(1 << 11);
     /// Also covers deleting messages of other people.
     pub const MANAGE_MESSAGES: Self = Self(1 << 13);
+    pub const ATTACH_FILES: Self = Self(1 << 15);
     pub const READ_MESSAGE_HISTORY: Self = Self(1 << 16);
 
     pub const fn contains(self, other: Self) -> bool {

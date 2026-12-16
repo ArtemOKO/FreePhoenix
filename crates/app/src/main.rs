@@ -7,6 +7,7 @@ mod logging;
 
 use std::{env, process::ExitCode, sync::Arc, time::Instant};
 
+use freephoenix_api::{Endpoints, Files};
 use freephoenix_app::{
     VERSION,
     core::{Core, Options},
@@ -67,6 +68,7 @@ fn main() -> ExitCode {
         sign_in,
         tokens,
         cache_directory: paths.cache,
+        files: Files::new(&Endpoints::default()),
     };
     let (core, bridge) = match Core::start(options) {
         Ok(started) => started,
