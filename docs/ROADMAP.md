@@ -2,7 +2,7 @@
 
 Start here in a new session. A box is ticked only when the item was checked.
 
-**Current stage: 0, waiting for the maintainer's review.**
+**Current stage: 1. Stage 0 was merged on 2026-12-16.**
 
 ## Stage 0: foundation
 
