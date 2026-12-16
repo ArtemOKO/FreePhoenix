@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=FreePhoenix
+GenericName=Chat Client
+GenericName[ru]=Клиент для общения
+Comment=Unofficial native Discord client, not affiliated with Discord
+Comment[ru]=Неофициальный нативный клиент Discord, не связан с Discord
+Exec=freephoenix
+Icon=io.github.artemoko.FreePhoenix
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=io.github.artemoko.FreePhoenix
