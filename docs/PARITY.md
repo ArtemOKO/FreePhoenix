@@ -17,9 +17,9 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
 | Server and channel list | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Initials instead of pictures until stage 2 |
-| Message history | done | in progress | Checked by a tester on Windows 10. Linux works with a fake Discord, waits for a check with a real bot. Plain text until stage 2 |
-| Sending text | done | in progress | Checked by a tester on Windows 10. Linux works with a fake Discord, waits for a check with a real bot |
-| Live updates | done | in progress | Checked by a tester on Windows 10. Linux works with a fake Discord, waits for a check with a real bot |
+| Message history | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Plain text until stage 2 |
+| Sending text | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
+| Live updates | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
 | Markdown | planned | planned | Stage 2 |
 | Replies, editing, deleting | planned | planned | Stage 2 |
 | Reactions, emoji, stickers | planned | planned | Stage 2 |
