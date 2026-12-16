@@ -13,6 +13,7 @@ depends=('glibc' 'hicolor-icon-theme' 'libgcc' 'libxcb' 'libxkbcommon' 'libxkbco
          'vulkan-icd-loader' 'wayland')
 makedepends=('cargo' 'fontconfig')
 optdepends=('vulkan-driver: GPU rendering'
+            'org.freedesktop.secrets: staying signed in'
             'xdg-desktop-portal: system theme and file dialogs')
 # makepkg's LTO flags break the C and assembly code of the ring crate. Cargo
 # does its own LTO and strips the binary.
