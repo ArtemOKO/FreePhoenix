@@ -31,9 +31,19 @@ impl Snowflake {
         self.0.get()
     }
 
+    pub const fn into_nonzero(self) -> NonZeroU64 {
+        self.0
+    }
+
     /// Creation time in milliseconds since the Unix epoch.
     pub const fn created_at_ms(self) -> u64 {
         (self.0.get() >> 22) + DISCORD_EPOCH_MS
+    }
+}
+
+impl From<NonZeroU64> for Snowflake {
+    fn from(value: NonZeroU64) -> Self {
+        Self(value)
     }
 }
 
