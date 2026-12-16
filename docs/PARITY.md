@@ -8,7 +8,7 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
-| Bot token | in progress | done | Linux checked with a real bot. Windows checked only with a fake Discord in CI |
+| Bot token | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
 | User token, typed by hand | planned | planned | Stage 4, off by default, breaks Discord's terms |
 | QR code or password sign-in | impossible | impossible | Needs the official client's private flow and its captcha |
 
@@ -16,10 +16,10 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
-| Server and channel list | in progress | done | Linux checked with a real bot. Windows checked only with a fake Discord in CI. Initials instead of pictures until stage 2 |
-| Message history | in progress | in progress | Works with a fake Discord in tests, waits for a check with a real bot. Plain text until stage 2 |
-| Sending text | in progress | in progress | Works with a fake Discord in tests, waits for a check with a real bot |
-| Live updates | in progress | in progress | Works with a fake Discord in tests, waits for a check with a real bot |
+| Server and channel list | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Initials instead of pictures until stage 2 |
+| Message history | done | in progress | Checked by a tester on Windows 10. Linux works with a fake Discord, waits for a check with a real bot. Plain text until stage 2 |
+| Sending text | done | in progress | Checked by a tester on Windows 10. Linux works with a fake Discord, waits for a check with a real bot |
+| Live updates | done | in progress | Checked by a tester on Windows 10. Linux works with a fake Discord, waits for a check with a real bot |
 | Markdown | planned | planned | Stage 2 |
 | Replies, editing, deleting | planned | planned | Stage 2 |
 | Reactions, emoji, stickers | planned | planned | Stage 2 |

@@ -29,7 +29,8 @@ The release workflow itself runs for the first time with the first tag.
 - [x] Scrolling through 10 000 messages measured
 - [x] Signing in with a real bot on Linux (checked by the maintainer)
 - [ ] History, sending, live updates, restarting and signing out with a real bot
-- [ ] The same on a real Windows computer
+  on Linux
+- [x] The same on a real Windows 10 computer (checked by a tester)
 - [ ] Release v0.1.0: the version is set, the tag needs the maintainer
 
 How it fits together: `app::core` runs tokio on its own threads and owns the
