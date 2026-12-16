@@ -12,5 +12,26 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
+[features]
+# A fake Discord for tests and for running the app without an account. Only
+# dev-dependencies turn it on, so it never gets into a release.
+mock = ["dep:axum", "dep:serde_json", "dep:zstd"]
 
+[dependencies]
+freephoenix-model.workspace = true
+futures-util.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+twilight-gateway.workspace = true
+twilight-http.workspace = true
+twilight-model.workspace = true
+
+axum = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+zstd = { workspace = true, optional = true }
+
+[dev-dependencies]
+freephoenix-api = { path = ".", features = ["mock"] }
+serde_json.workspace = true

@@ -2,6 +2,41 @@
 
 Only numbers that were really measured, with the way to repeat them.
 
+## 2026-12-16, stage 1
+
+The same computer, Wayland, 165 Hz screen. Binary from `cargo build --release`.
+
+Scrolling through 10 000 messages from the last to the first and back, 240 pixels
+per frame, two runs:
+
+| | Up | Down |
+| --- | --- | --- |
+| Frames | 2660, 2660 | 2660, 2660 |
+| Frame time, median | 6.24, 6.15 ms | 6.06, 6.08 ms |
+| Frame time, 99 % | 13.58, 13.13 ms | 12.26, 11.94 ms |
+| Frame time, worst | 22.24, 26.02 ms | 22.21, 20.46 ms |
+| Frames over 17 ms | 6, 3 | 1, 2 |
+
+At 165 Hz a frame lasts 6.06 ms, so the usual frame is on time and about one in a
+hundred is late by one. The highest PSS during the runs was 144 MB. These are
+real views with made-up messages and without pictures.
+
+How: `cargo run --release -p freephoenix-ui --example scroll`.
+
+Start and sign-in form:
+
+| | |
+| --- | --- |
+| First frame, median of 20 | 130 ms |
+| First frame, range | 116–163 ms, the first start after the build 412 ms |
+| Memory, RSS / PSS / private dirty | 290 / 128 / 41 MB |
+| CPU while idle, 3 runs | 1.9–2.0 % of a core, a text cursor blinks |
+| Executable | 51 MB |
+
+The executable was 31 MB in stage 0. The network code, mostly the parsing of
+Discord's data, SQLite and the keyring came in since then. Full link-time
+optimization saves only 3 MB and nearly triples the build time, so it is off.
+
 ## 2026-12-16, stage 0, empty window
 
 Arch Linux, KDE (KWin 6.8.4), Intel Core i7-13700HX, NVIDIA RTX 4060 Laptop with
@@ -29,6 +64,6 @@ with the window open and no input.
 ## Not measured yet
 
 - Windows.
-- Scrolling through 10 000 messages: there is no message list before stage 1.
+- A real account with many servers.
 - The official client on the same computer. Until then there is no basis for
   saying that FreePhoenix is lighter or faster.

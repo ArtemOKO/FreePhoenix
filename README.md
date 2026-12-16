@@ -10,8 +10,10 @@ no web interface: the window is drawn on the GPU with
 
 ## Status
 
-Early development. The app opens a window and nothing more: you cannot sign in
-or read messages yet. There is no release to download yet either.
+Early development. You can sign in with the token of a bot, read the text
+channels of its servers with their history, send messages and see new ones as
+they arrive. Texts are shown as they are written: markdown, pictures, reactions,
+replies and the rest come next. Voice and direct messages do not work yet.
 
 - [Roadmap](docs/ROADMAP.md)
 - [Feature parity with Discord](docs/PARITY.md)
@@ -19,12 +21,27 @@ or read messages yet. There is no release to download yet either.
 
 ## Account risk
 
-The first usable version will sign in with a bot token, which Discord allows.
+FreePhoenix signs in with a bot token, which Discord allows.
 
 Signing in with a personal account is planned as a separate mode that is off by
 default. **Third-party clients break Discord's Terms of Service, and Discord may
 ban an account that uses one.** FreePhoenix will not pretend to be the official
 client, and it does not bypass captchas, anti-spam measures or Nitro limits.
+
+## First start
+
+You need a bot of your own:
+
+1. Create an application in the
+   [Discord Developer Portal](https://discord.com/developers/applications).
+2. On its **Bot** page turn on **Message Content Intent**. Without it Discord
+   hides the texts of other people's messages.
+3. On the **Installation** page add the `bot` scope with the permissions View
+   Channels, Send Messages and Read Message History, then open the link from that
+   page and add the bot to a server that you manage.
+4. Copy the token from the **Bot** page and paste it into FreePhoenix. Never show
+   it to anyone: it gives full control over the bot. If it leaked, reset it on the
+   same page.
 
 ## Install
 
@@ -73,13 +90,18 @@ It needs glibc 2.35 or newer and a graphics driver with Vulkan or OpenGL from
 your system. Data stays in the `FreePhoenix-data` folder next to the file. If
 FUSE is not available, add `--appimage-extract-and-run`.
 
-## Where your token is kept
+## Where your data is kept
 
-Sign-in is not implemented yet. When it is, the token will be stored only in the
-system keyring: Secret Service on Linux and Credential Manager on Windows. This
-is also true for the portable versions. A token in the `data` folder could be
+**The token** is stored only in the system keyring: Secret Service on Linux and
+Credential Manager on Windows. On Linux this needs a running keyring, such as
+KWallet or GNOME Keyring; without one you have to sign in at each start. The
+same is true for the portable versions. A token in the `data` folder could be
 copied or leaked together with it, so after you move a portable copy to another
-computer you will have to sign in again.
+computer you have to sign in again.
+
+**Servers and recent messages**, up to 100 per channel, are cached in an
+unencrypted file, so that the window is not empty while the app connects.
+Signing out deletes the token and this cache.
 
 ## Build from source
 

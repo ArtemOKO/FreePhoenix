@@ -2,7 +2,7 @@
 # Build with packaging/arch/build.sh: it packs the current commit as the source.
 
 pkgname=freephoenix
-pkgver=0.0.1
+pkgver=0.1.0
 pkgrel=1
 pkgdesc='Unofficial native Discord client, not affiliated with Discord'
 arch=('x86_64')
@@ -13,6 +13,7 @@ depends=('glibc' 'hicolor-icon-theme' 'libgcc' 'libxcb' 'libxkbcommon' 'libxkbco
          'vulkan-icd-loader' 'wayland')
 makedepends=('cargo' 'fontconfig')
 optdepends=('vulkan-driver: GPU rendering'
+            'org.freedesktop.secrets: staying signed in'
             'xdg-desktop-portal: system theme and file dialogs')
 # makepkg's LTO flags break the C and assembly code of the ring crate. Cargo
 # does its own LTO and strips the binary.

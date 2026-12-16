@@ -1,8 +1,9 @@
 //! Sign-in methods and secret handling.
-//!
-//! Only the secret wrapper exists so far. Bot sign-in and keyring storage
-//! arrive in stage 1, see `docs/ROADMAP.md`.
 
+mod keyring_store;
+mod sign_in;
 mod token;
 
+pub use keyring_store::{KeyringStore, MemoryStore, TokenStore, TokenStoreError};
+pub use sign_in::{BotSignIn, SignIn};
 pub use token::SecretToken;

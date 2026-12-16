@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use freephoenix_ui::Shell;
+use freephoenix_ui::{Bridge, Shell};
 use gpui_kit::{prelude::*, *};
 
 use crate::VERSION;
@@ -23,9 +23,11 @@ const SMOKE_TEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Opens the main window and returns when the app quits: `false` if the window
 /// could not be opened.
 ///
+/// `bridge` connects it to the [core](crate::core).
+///
 /// With `smoke_test` the app quits after its first frame and also returns
 /// `false` if no frame was drawn in time.
-pub fn run(started: Instant, smoke_test: bool) -> bool {
+pub fn run(bridge: Bridge, started: Instant, smoke_test: bool) -> bool {
     let drawn = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicBool::new(false));
 
@@ -36,7 +38,7 @@ pub fn run(started: Instant, smoke_test: bool) -> bool {
             let failed = failed.clone();
             move |cx| {
                 freephoenix_ui::init(cx);
-                open_main_window(started, smoke_test, drawn, failed, cx);
+                open_main_window(bridge, started, smoke_test, drawn, failed, cx);
                 if smoke_test {
                     cx.spawn(async |cx| {
                         cx.background_executor().timer(SMOKE_TEST_TIMEOUT).await;
@@ -51,6 +53,7 @@ pub fn run(started: Instant, smoke_test: bool) -> bool {
 }
 
 fn open_main_window(
+    bridge: Bridge,
     started: Instant,
     smoke_test: bool,
     drawn: Arc<AtomicBool>,
@@ -73,7 +76,7 @@ fn open_main_window(
                 cx.quit();
             }
         });
-        cx.new(|_| Shell::new(VERSION))
+        cx.new(|cx| Shell::new(bridge, VERSION, window, cx))
     });
     cx.spawn(async move |cx| {
         if let Err(error) = opening.await {

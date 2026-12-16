@@ -11,6 +11,7 @@ Talk to the maintainer in Russian. Code, comments and commits are in English.
 ```sh
 cargo run                                   # debug build
 cargo run -- --smoke-test                   # open the window, time it, quit
+cargo run -p freephoenix --example demo     # the real window with a fake Discord
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -33,6 +34,8 @@ theme), `app` (the `freephoenix` binary). `packaging/` is described in
 - Colors, spacing and font sizes come from the tokens in `crates/ui/src/theme.rs`.
 - Network, disk and decoding never block the interface thread.
 - No `unwrap` or `expect` outside tests, no stubs presented as finished work.
+- Other server addresses exist only for tests and the demo. Never add an option
+  for them to the release: it would send tokens there.
 - `gpui-kit` is pinned exactly; upgrade it in a commit of its own.
 - Main flow ends with `exit_without_handlers`: save everything before it.
 

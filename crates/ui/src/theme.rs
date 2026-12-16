@@ -14,6 +14,7 @@ pub struct Tokens {
     pub spacing: Spacing,
     pub text: TextSizes,
     pub radius: Radius,
+    pub size: Sizes,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,16 +23,25 @@ pub struct Colors {
     pub background: Hsla,
     /// Panels and cards on the background.
     pub surface: Hsla,
+    /// The bar with servers, the darkest part of the window.
+    pub sidebar: Hsla,
+    /// Rows under the pointer.
+    pub hover: Hsla,
+    /// The open server or channel.
+    pub selected: Hsla,
     pub border: Hsla,
     pub text: Hsla,
     pub text_muted: Hsla,
     pub accent: Hsla,
     /// Text and icons drawn on the accent color.
     pub on_accent: Hsla,
+    /// Errors and failed messages.
+    pub danger: Hsla,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spacing {
+    pub tiny: Pixels,
     pub small: Pixels,
     pub medium: Pixels,
     pub large: Pixels,
@@ -39,7 +49,9 @@ pub struct Spacing {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextSizes {
+    pub small: Pixels,
     pub body: Pixels,
+    pub heading: Pixels,
     pub title: Pixels,
 }
 
@@ -47,6 +59,21 @@ pub struct TextSizes {
 pub struct Radius {
     pub control: Pixels,
     pub panel: Pixels,
+}
+
+/// Fixed sizes of the parts of the window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sizes {
+    pub server_bar: Pixels,
+    pub server_button: Pixels,
+    pub channel_list: Pixels,
+    pub channel_row: Pixels,
+    pub header: Pixels,
+    pub avatar: Pixels,
+    pub unread_mark: Pixels,
+    pub login_form: Pixels,
+    /// Usual height of a message, for the scrollbar before all are measured.
+    pub message_estimate: Pixels,
 }
 
 impl Global for Tokens {}
@@ -58,24 +85,42 @@ impl Tokens {
             colors: Colors {
                 background: rgb(0x17141a).into(),
                 surface: rgb(0x211c25).into(),
+                sidebar: rgb(0x100e13).into(),
+                hover: rgb(0x2a2430).into(),
+                selected: rgb(0x372f3e).into(),
                 border: rgb(0x3a3340).into(),
                 text: rgb(0xf2edf4).into(),
                 text_muted: rgb(0xa79dae).into(),
                 accent: rgb(0xff7a3d).into(),
                 on_accent: rgb(0x1b0e06).into(),
+                danger: rgb(0xff6b6b).into(),
             },
             spacing: Spacing {
+                tiny: px(4.),
                 small: px(8.),
                 medium: px(16.),
                 large: px(32.),
             },
             text: TextSizes {
+                small: px(12.),
                 body: px(15.),
+                heading: px(17.),
                 title: px(28.),
             },
             radius: Radius {
                 control: px(6.),
                 panel: px(12.),
+            },
+            size: Sizes {
+                server_bar: px(72.),
+                server_button: px(48.),
+                channel_list: px(240.),
+                channel_row: px(32.),
+                header: px(48.),
+                avatar: px(40.),
+                unread_mark: px(8.),
+                login_form: px(420.),
+                message_estimate: px(56.),
             },
         }
     }
@@ -102,10 +147,25 @@ pub fn apply(tokens: Tokens, cx: &mut App) {
         theme.colors.foreground = colors.text;
         theme.colors.muted_foreground = colors.text_muted;
         theme.colors.border = colors.border;
+        theme.colors.input = colors.border;
+        theme.colors.ring = colors.accent;
+        theme.colors.caret = colors.text;
+        theme.colors.danger = colors.danger;
+        theme.colors.link = colors.accent;
+        theme.colors.secondary = colors.selected;
+        theme.colors.secondary_foreground = colors.text;
+        theme.colors.accent = colors.hover;
+        theme.colors.accent_foreground = colors.text;
         theme.colors.popover = colors.surface;
         theme.colors.popover_foreground = colors.text;
         theme.colors.primary = colors.accent;
         theme.colors.primary_foreground = colors.on_accent;
+        theme.colors.primary_hover = colors.accent.opacity(0.9);
+        theme.colors.primary_active = colors.accent.opacity(0.8);
+        theme.colors.button_primary = theme.colors.primary;
+        theme.colors.button_primary_foreground = theme.colors.primary_foreground;
+        theme.colors.button_primary_hover = theme.colors.primary_hover;
+        theme.colors.button_primary_active = theme.colors.primary_active;
         theme.font_size = tokens.text.body;
         theme.radius = tokens.radius.control;
         theme.radius_lg = tokens.radius.panel;

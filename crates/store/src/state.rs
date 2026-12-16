@@ -1,0 +1,443 @@
+use std::collections::{HashMap, HashSet};
+
+use freephoenix_model::{
+    Channel, ChannelId, ChannelKind, Connection, Event, Guild, GuildId, Permissions, User,
+};
+
+use crate::{Splice, Timeline, channel_permissions};
+
+/// Messages kept for a channel that is not open.
+const CLOSED_TIMELINE_LEN: usize = 100;
+
+/// Everything the client knows in this run.
+#[derive(Debug, Default)]
+pub struct State {
+    me: Option<User>,
+    connection: Option<Connection>,
+    /// Sorted by name: bots do not get the order that people choose.
+    guilds: Vec<Guild>,
+    timelines: HashMap<ChannelId, Timeline>,
+    open: Option<ChannelId>,
+    unread: HashSet<ChannelId>,
+}
+
+/// What has to be drawn again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Nothing,
+    Connection,
+    /// Servers, channels, roles or unread marks.
+    Structure,
+    /// The same, and the timelines are stale: load the open one again.
+    Session,
+    /// Rows of the open channel.
+    Rows(Option<Splice>),
+}
+
+/// A line of the channel list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelRow<'a> {
+    Category(&'a Channel),
+    Channel(&'a Channel),
+}
+
+impl State {
+    /// Starts with the servers from the last run.
+    pub fn restore(me: User, guilds: Vec<Guild>) -> Self {
+        let mut state = Self {
+            me: Some(me),
+            guilds,
+            ..Self::default()
+        };
+        state.sort_guilds();
+        state
+    }
+
+    pub fn me(&self) -> Option<&User> {
+        self.me.as_ref()
+    }
+
+    pub fn set_me(&mut self, me: User) {
+        self.me = Some(me);
+    }
+
+    /// `None` before the first attempt.
+    pub fn connection(&self) -> Option<Connection> {
+        self.connection
+    }
+
+    pub fn guilds(&self) -> &[Guild] {
+        &self.guilds
+    }
+
+    pub fn guild(&self, id: GuildId) -> Option<&Guild> {
+        self.guilds.iter().find(|guild| guild.id == id)
+    }
+
+    pub fn channel(&self, id: ChannelId) -> Option<&Channel> {
+        self.guilds
+            .iter()
+            .flat_map(|guild| &guild.channels)
+            .find(|channel| channel.id == id)
+    }
+
+    pub fn permissions(&self, channel: ChannelId) -> Permissions {
+        let (Some(me), Some(channel)) = (&self.me, self.channel(channel)) else {
+            return Permissions::NONE;
+        };
+        self.guild(channel.guild)
+            .map(|guild| channel_permissions(guild, me.id, channel))
+            .unwrap_or_default()
+    }
+
+    /// The channels that the account can see, in the order of the official
+    /// client: first those without a category, then category by category, and
+    /// voice channels after the others.
+    pub fn channel_rows(&self, guild: GuildId) -> Vec<ChannelRow<'_>> {
+        let (Some(me), Some(guild)) = (&self.me, self.guild(guild)) else {
+            return Vec::new();
+        };
+        let order = |channel: &&Channel| {
+            (
+                channel.kind == ChannelKind::Voice,
+                channel.position,
+                channel.id,
+            )
+        };
+        let mut categories: Vec<&Channel> = Vec::new();
+        let mut channels: Vec<&Channel> = Vec::new();
+        for channel in &guild.channels {
+            if channel.kind == ChannelKind::Category {
+                categories.push(channel);
+            } else if channel_permissions(guild, me.id, channel).contains(Permissions::VIEW_CHANNEL)
+            {
+                channels.push(channel);
+            }
+        }
+        categories.sort_by_key(order);
+        channels.sort_by_key(order);
+
+        let known = |channel: &Channel| {
+            channel
+                .parent
+                .filter(|parent| categories.iter().any(|it| it.id == *parent))
+        };
+        let mut rows: Vec<_> = channels
+            .iter()
+            .filter(|channel| known(channel).is_none())
+            .map(|channel| ChannelRow::Channel(channel))
+            .collect();
+        for category in &categories {
+            let mut children = channels
+                .iter()
+                .filter(|channel| channel.parent == Some(category.id))
+                .peekable();
+            if children.peek().is_some() {
+                rows.push(ChannelRow::Category(category));
+                rows.extend(children.map(|channel| ChannelRow::Channel(channel)));
+            }
+        }
+        rows
+    }
+
+    /// New messages came to the channel since it was open.
+    pub fn is_unread(&self, channel: ChannelId) -> bool {
+        self.unread.contains(&channel)
+    }
+
+    pub fn is_guild_unread(&self, guild: &Guild) -> bool {
+        guild.channels.iter().any(|it| self.is_unread(it.id))
+    }
+
+    pub fn open_channel(&self) -> Option<ChannelId> {
+        self.open
+    }
+
+    pub fn open(&mut self, channel: Option<ChannelId>) {
+        if let Some(old) = self.open
+            && self.open != channel
+            && let Some(timeline) = self.timelines.get_mut(&old)
+        {
+            timeline.trim(CLOSED_TIMELINE_LEN);
+        }
+        self.open = channel;
+        if let Some(channel) = channel {
+            self.unread.remove(&channel);
+            self.timelines.entry(channel).or_default();
+        }
+    }
+
+    pub fn timeline(&self, channel: ChannelId) -> Option<&Timeline> {
+        self.timelines.get(&channel)
+    }
+
+    pub fn timeline_mut(&mut self, channel: ChannelId) -> &mut Timeline {
+        self.timelines.entry(channel).or_default()
+    }
+
+    pub fn apply(&mut self, event: Event) -> Change {
+        match event {
+            Event::Connection(connection) => {
+                self.connection = Some(connection);
+                Change::Connection
+            }
+            Event::SessionStarted { me, guilds } => {
+                self.me = Some(me);
+                // The rest stays until its fresh data arrives.
+                self.guilds.retain(|guild| guilds.contains(&guild.id));
+                self.timelines.values_mut().for_each(Timeline::mark_stale);
+                Change::Session
+            }
+            Event::GuildAvailable(guild) => {
+                self.guilds.retain(|it| it.id != guild.id);
+                self.guilds.push(*guild);
+                self.sort_guilds();
+                Change::Structure
+            }
+            Event::GuildRenamed { guild, name, owner } => {
+                let changed = self.change_guild(guild, |guild| {
+                    guild.name = name;
+                    guild.owner = owner;
+                });
+                self.sort_guilds();
+                changed
+            }
+            Event::GuildRemoved(id) => {
+                if let Some(index) = self.guilds.iter().position(|guild| guild.id == id) {
+                    let guild = self.guilds.remove(index);
+                    for channel in guild.channels {
+                        self.forget_channel(channel.id);
+                    }
+                }
+                Change::Structure
+            }
+            Event::MyRolesChanged { guild, roles } => {
+                self.change_guild(guild, |guild| guild.my_roles = roles)
+            }
+            Event::RoleChanged { guild, role } => self.change_guild(guild, |guild| {
+                guild.roles.retain(|it| it.id != role.id);
+                guild.roles.push(role);
+            }),
+            Event::RoleRemoved { guild, role } => self.change_guild(guild, |guild| {
+                guild.roles.retain(|it| it.id != role);
+                guild.my_roles.retain(|it| *it != role);
+            }),
+            Event::ChannelChanged(channel) => self.change_guild(channel.guild, |guild| {
+                guild.channels.retain(|it| it.id != channel.id);
+                guild.channels.push(channel);
+            }),
+            Event::ChannelRemoved { guild, channel } => {
+                self.forget_channel(channel);
+                self.change_guild(guild, |guild| {
+                    guild.channels.retain(|it| it.id != channel);
+                })
+            }
+            Event::MessageCreated(message) => {
+                let channel = message.channel;
+                let me = self.me.as_ref().map(|me| me.id);
+                let is_mine = me == Some(message.author.id);
+                let is_open = self.open == Some(channel);
+                let splice = self.timelines.get_mut(&channel).and_then(|timeline| {
+                    let splice = timeline.insert(*message, me);
+                    if !is_open {
+                        timeline.trim(CLOSED_TIMELINE_LEN);
+                    }
+                    splice
+                });
+                if is_open {
+                    Change::Rows(splice)
+                } else if !is_mine && self.unread.insert(channel) {
+                    Change::Structure
+                } else {
+                    Change::Nothing
+                }
+            }
+            Event::MessageChanged(message) => {
+                let channel = message.channel;
+                self.change_rows(channel, |timeline| timeline.replace(*message))
+            }
+            Event::MessagesRemoved { channel, messages } => {
+                // Usually one. For more the list is simply built again.
+                if let [message] = messages[..] {
+                    return self.change_rows(channel, |timeline| timeline.remove(message));
+                }
+                self.change_rows(channel, |timeline| {
+                    let old_len = timeline.len();
+                    for message in messages {
+                        timeline.remove(message);
+                    }
+                    (timeline.len() != old_len).then(|| Splice {
+                        range: 0..old_len,
+                        count: timeline.len(),
+                    })
+                })
+            }
+        }
+    }
+
+    fn change_rows(
+        &mut self,
+        channel: ChannelId,
+        change: impl FnOnce(&mut Timeline) -> Option<Splice>,
+    ) -> Change {
+        let splice = self.timelines.get_mut(&channel).and_then(change);
+        if self.open == Some(channel) && splice.is_some() {
+            Change::Rows(splice)
+        } else {
+            Change::Nothing
+        }
+    }
+
+    fn change_guild(&mut self, id: GuildId, change: impl FnOnce(&mut Guild)) -> Change {
+        match self.guilds.iter_mut().find(|guild| guild.id == id) {
+            Some(guild) => {
+                change(guild);
+                Change::Structure
+            }
+            None => Change::Nothing,
+        }
+    }
+
+    fn forget_channel(&mut self, channel: ChannelId) {
+        self.timelines.remove(&channel);
+        self.unread.remove(&channel);
+        if self.open == Some(channel) {
+            self.open = None;
+        }
+    }
+
+    fn sort_guilds(&mut self) {
+        self.guilds
+            .sort_by_cached_key(|guild| (guild.name.to_lowercase(), guild.id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use freephoenix_model::{Overwrite, OverwriteTarget};
+
+    use super::*;
+    use crate::fixtures::{ME, channel, channel_id, guild, message, user};
+
+    fn state(guild: Guild) -> State {
+        State::restore(user(ME), vec![guild])
+    }
+
+    fn created(channel: u64, id: u64) -> Event {
+        Event::MessageCreated(Box::new(message(channel, id, "text")))
+    }
+
+    #[test]
+    fn channels_are_ordered_and_hidden_ones_left_out() {
+        let mut guild = guild(1);
+        let everyone = guild.id.everyone_role();
+        let with = |id, kind, position, parent: Option<u64>| Channel {
+            kind,
+            position,
+            parent: parent.map(channel_id),
+            ..channel(1, id)
+        };
+        let mut hidden = with(16, ChannelKind::Text, 0, Some(20));
+        hidden.overwrites = vec![Overwrite {
+            target: OverwriteTarget::Role(everyone),
+            allow: Permissions::NONE,
+            deny: Permissions::VIEW_CHANNEL,
+        }];
+        guild.channels = vec![
+            with(20, ChannelKind::Category, 1, None),
+            with(21, ChannelKind::Category, 0, None),
+            with(22, ChannelKind::Category, 2, None),
+            with(11, ChannelKind::Voice, 0, Some(20)),
+            with(12, ChannelKind::Text, 5, Some(20)),
+            with(13, ChannelKind::Text, 4, Some(20)),
+            with(14, ChannelKind::Text, 9, None),
+            with(15, ChannelKind::Text, 9, Some(21)),
+            hidden,
+            with(17, ChannelKind::Text, 10, Some(404)),
+        ];
+        let id = guild.id;
+        let state = state(guild);
+        let rows: Vec<_> = state
+            .channel_rows(id)
+            .into_iter()
+            .map(|row| match row {
+                ChannelRow::Category(it) | ChannelRow::Channel(it) => it.id.get(),
+            })
+            .collect();
+        assert_eq!(rows, [14, 17, 21, 15, 20, 13, 12, 11]);
+    }
+
+    #[test]
+    fn unread_marks_come_and_go() {
+        let mut guild = guild(1);
+        guild.channels = vec![channel(1, 10), channel(1, 11)];
+        let mut state = state(guild);
+        state.open(Some(channel_id(10)));
+
+        assert_eq!(state.apply(created(11, 5)), Change::Structure);
+        assert_eq!(state.apply(created(11, 6)), Change::Nothing);
+        assert!(state.is_unread(channel_id(11)));
+        assert!(state.is_guild_unread(&state.guilds()[0]));
+        state.apply(created(10, 7));
+        assert!(!state.is_unread(channel_id(10)), "it is open");
+        state.open(Some(channel_id(11)));
+        assert!(!state.is_unread(channel_id(11)));
+    }
+
+    #[test]
+    fn new_session_keeps_the_view_and_asks_to_reload() {
+        let mut first = guild(1);
+        first.channels = vec![channel(1, 10)];
+        let mut state = State::restore(user(ME), vec![first, guild(2)]);
+        state.open(Some(channel_id(10)));
+        state.timeline_mut(channel_id(10)).start_loading_newest();
+        state
+            .timeline_mut(channel_id(10))
+            .newest_loaded(vec![message(10, 5, "text")], false);
+
+        let change = state.apply(Event::SessionStarted {
+            me: user(ME),
+            guilds: vec![GuildId::new(1).unwrap()],
+        });
+        assert_eq!(change, Change::Session);
+        assert_eq!(state.guilds().len(), 1, "left the second server");
+        let timeline = state.timeline_mut(channel_id(10));
+        assert_eq!(timeline.len(), 1);
+        assert!(timeline.start_loading_newest());
+    }
+
+    #[test]
+    fn removing_the_open_channel_closes_it() {
+        let mut guild = guild(1);
+        guild.channels = vec![channel(1, 10)];
+        let id = guild.id;
+        let mut state = state(guild);
+        state.open(Some(channel_id(10)));
+        state.apply(Event::ChannelRemoved {
+            guild: id,
+            channel: channel_id(10),
+        });
+        assert_eq!(state.open_channel(), None);
+        assert!(state.channel(channel_id(10)).is_none());
+    }
+
+    #[test]
+    fn bulk_removal_is_one_change() {
+        let mut state = state(guild(1));
+        state.open(Some(channel_id(10)));
+        let timeline = state.timeline_mut(channel_id(10));
+        timeline.start_loading_newest();
+        timeline.newest_loaded((1..6).map(|id| message(10, id, "text")).collect(), false);
+        let change = state.apply(Event::MessagesRemoved {
+            channel: channel_id(10),
+            messages: [2, 3, 99]
+                .map(|id| freephoenix_model::MessageId::new(id).unwrap())
+                .to_vec(),
+        });
+        let splice = Splice {
+            range: 0..5,
+            count: 3,
+        };
+        assert_eq!(change, Change::Rows(Some(splice)));
+    }
+}

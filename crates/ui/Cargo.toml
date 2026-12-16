@@ -13,7 +13,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+async-channel.workspace = true
+freephoenix-auth.workspace = true
+freephoenix-model.workspace = true
+freephoenix-store.workspace = true
 gpui-kit.workspace = true
+jiff.workspace = true
 
 [dev-dependencies]
+freephoenix-platform.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }

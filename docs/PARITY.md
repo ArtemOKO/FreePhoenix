@@ -8,7 +8,7 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
-| Bot token | planned | planned | Stage 1 |
+| Bot token | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
 | User token, typed by hand | planned | planned | Stage 4, off by default, breaks Discord's terms |
 | QR code or password sign-in | impossible | impossible | Needs the official client's private flow and its captcha |
 
@@ -16,10 +16,10 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
-| Server and channel list | planned | planned | Stage 1 |
-| Message history | planned | planned | Stage 1 |
-| Sending text | planned | planned | Stage 1 |
-| Live updates | planned | planned | Stage 1 |
+| Server and channel list | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Initials instead of pictures until stage 2 |
+| Message history | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Plain text until stage 2 |
+| Sending text | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
+| Live updates | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
 | Markdown | planned | planned | Stage 2 |
 | Replies, editing, deleting | planned | planned | Stage 2 |
 | Reactions, emoji, stickers | planned | planned | Stage 2 |
@@ -57,7 +57,7 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
-| Main window | done | in progress | Windows 10 checked by a tester, Windows 11 not yet. Linux: opens on Arch, waiting for the maintainer's look |
+| Main window | done | done | Windows 10 checked by a tester, Windows 11 not yet. Linux checked on Arch, KDE, NVIDIA |
 | Installer or package | done | in progress | Tested in CI. Windows 10 checked by a tester, the Arch package waits for the maintainer |
 | Portable version | done | in progress | Tested in CI. Windows 10 checked by a tester, the AppImage waits for the maintainer |
 | Themes and customization | planned | planned | Stage 7, theme tokens exist |
