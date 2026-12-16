@@ -24,6 +24,9 @@ pub struct Message {
 }
 
 impl Message {
+    /// The longest text, in characters, for accounts without Nitro.
+    pub const MAX_CHARS: usize = 2000;
+
     pub fn author_name(&self) -> &str {
         self.nick
             .as_deref()

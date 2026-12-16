@@ -22,9 +22,6 @@ pub use error::ApiError;
 /// The most messages that Discord returns at once.
 pub const MAX_PAGE: u16 = 100;
 
-/// The longest message, in characters, for accounts without Nitro.
-pub const MAX_MESSAGE_CHARS: usize = 2000;
-
 /// Requests to Discord.
 pub trait Rest: Send + Sync {
     /// Messages sent before the given one, or the newest ones. The oldest
