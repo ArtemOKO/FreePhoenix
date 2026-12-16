@@ -18,7 +18,7 @@ use axum::{
     },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, patch},
 };
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
@@ -82,6 +82,10 @@ impl MockDiscord {
                 "/api/v10/channels/{channel}/messages",
                 get(list_messages).post(create_message),
             )
+            .route(
+                "/api/v10/channels/{channel}/messages/{message}",
+                patch(edit_message).delete(delete_message),
+            )
             .with_state((shared.clone(), address.clone()));
         let server = tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
@@ -133,6 +137,22 @@ impl MockDiscord {
         id
     }
 
+    /// The same as [`Self::post`], but `change` can add anything to the message
+    /// before it is sent, for example with [`make_reply`].
+    pub fn post_with(
+        &self,
+        channel: u64,
+        author: &Value,
+        text: &str,
+        change: impl FnOnce(&mut Value),
+    ) -> u64 {
+        let mut message = self.shared.new_message(channel, author, text);
+        change(&mut message);
+        let id = number(&message["id"]);
+        self.shared.store_message(channel, message);
+        id
+    }
+
     /// Sends any event to all connections.
     pub fn dispatch(&self, name: &str, data: Value) {
         self.shared.dispatch(name, data);
@@ -177,6 +197,19 @@ impl Drop for MockDiscord {
     fn drop(&mut self) {
         self.server.abort();
         self.drop_connections();
+    }
+}
+
+impl MockState {
+    fn find_mut(&mut self, channel: u64, id: u64) -> Option<&mut Value> {
+        self.messages
+            .get_mut(&channel)?
+            .iter_mut()
+            .find(|message| number(&message["id"]) == id)
+    }
+
+    fn find(&mut self, channel: u64, id: u64) -> Option<Value> {
+        self.find_mut(channel, id).cloned()
     }
 }
 
@@ -272,9 +305,76 @@ async fn create_message(
         return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
     }
     let text = body["content"].as_str().unwrap_or_default();
-    let message = shared.new_message(channel, &bot(), text);
+    let mut message = shared.new_message(channel, &bot(), text);
+    let original = number(&body["message_reference"]["message_id"]);
+    if original != 0 {
+        make_reply(
+            &mut message,
+            original,
+            shared.state().find(channel, original),
+        );
+    }
     shared.store_message(channel, message.clone());
     Json(message).into_response()
+}
+
+async fn edit_message(
+    State((shared, _)): AppState,
+    Path((channel, id)): Path<(u64, u64)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let changed = {
+        let mut state = shared.state();
+        state.log.push(format!("PATCH message {id}"));
+        if !authorized(&headers) {
+            return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+        }
+        let fail = state.fail_sending;
+        let Some(message) = state.find_mut(channel, id) else {
+            return refuse(StatusCode::NOT_FOUND, 10008, "Unknown Message");
+        };
+        if fail || message["author"]["id"] != bot()["id"] {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                50005,
+                "Cannot edit a message authored by another user",
+            );
+        }
+        message["content"] = body["content"].clone();
+        message["edited_timestamp"] = message["timestamp"].clone();
+        message.clone()
+    };
+    shared.dispatch("MESSAGE_UPDATE", changed.clone());
+    Json(changed).into_response()
+}
+
+async fn delete_message(
+    State((shared, _)): AppState,
+    Path((channel, id)): Path<(u64, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    {
+        let mut state = shared.state();
+        state.log.push(format!("DELETE message {id}"));
+        if !authorized(&headers) {
+            return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+        }
+        if state.fail_sending {
+            return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
+        }
+        if state.find(channel, id).is_none() {
+            return refuse(StatusCode::NOT_FOUND, 10008, "Unknown Message");
+        }
+        if let Some(messages) = state.messages.get_mut(&channel) {
+            messages.retain(|message| number(&message["id"]) != id);
+        }
+    }
+    shared.dispatch(
+        "MESSAGE_DELETE",
+        json!({ "id": id.to_string(), "channel_id": channel.to_string() }),
+    );
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn gateway(
@@ -481,6 +581,14 @@ pub fn message(id: u64, channel: u64, author: &Value, text: &str) -> Value {
         "pinned": false,
         "type": 0,
     })
+}
+
+/// Turns a message into an answer. Without `original` it was deleted.
+pub fn make_reply(message: &mut Value, id: u64, original: Option<Value>) {
+    message["type"] = json!(19);
+    message["message_reference"] =
+        json!({ "message_id": id.to_string(), "channel_id": message["channel_id"] });
+    message["referenced_message"] = original.unwrap_or_default();
 }
 
 /// ISO 8601 in UTC. The date part is the well-known conversion from days to

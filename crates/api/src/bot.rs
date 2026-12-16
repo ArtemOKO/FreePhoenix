@@ -114,14 +114,48 @@ impl Rest for BotRest {
         &self,
         channel: ChannelId,
         content: String,
+        reply_to: Option<MessageId>,
+    ) -> BoxFuture<'_, Result<Message, ApiError>> {
+        async move {
+            let mut request = self
+                .client
+                .create_message(convert::id(channel.0))
+                .content(&content);
+            if let Some(original) = reply_to {
+                request = request.reply(convert::id(original.0));
+            }
+            Ok(convert::message(request.await?.model().await?))
+        }
+        .boxed()
+    }
+
+    fn edit_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        content: String,
     ) -> BoxFuture<'_, Result<Message, ApiError>> {
         async move {
             let response = self
                 .client
-                .create_message(convert::id(channel.0))
-                .content(&content)
+                .update_message(convert::id(channel.0), convert::id(message.0))
+                .content(Some(&content))
                 .await?;
             Ok(convert::message(response.model().await?))
+        }
+        .boxed()
+    }
+
+    fn delete_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        async move {
+            self.client
+                .delete_message(convert::id(channel.0), convert::id(message.0))
+                .await?;
+            Ok(())
         }
         .boxed()
     }

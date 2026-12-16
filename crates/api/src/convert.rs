@@ -42,6 +42,16 @@ pub fn current_user(user: &CurrentUser) -> model::User {
 }
 
 pub fn message(message: Message) -> model::Message {
+    // Forwarded messages and notices about pins refer to others too.
+    let reply_to = (message.kind == MessageType::Reply)
+        .then(|| message.reference.as_ref()?.message_id)
+        .flatten()
+        .map(|original| model::Reply {
+            message: model::MessageId(snowflake(original)),
+            preview: message
+                .referenced_message
+                .map(|original| reply_preview(*original)),
+        });
     model::Message {
         id: model::MessageId(snowflake(message.id)),
         channel: model::ChannelId(snowflake(message.channel_id)),
@@ -78,16 +88,29 @@ pub fn message(message: Message) -> model::Message {
             .map(|sticker| sticker.name)
             .collect(),
         embed_count: message.embeds.len(),
-        reply_to: message.referenced_message.map(|original| {
-            let author = user(&original.author);
-            model::ReplyPreview {
-                author_name: original
-                    .member
-                    .and_then(|member| member.nick)
-                    .unwrap_or_else(|| author.display_name().to_owned()),
-                content: original.content,
-            }
-        }),
+        reply_to,
+        mentions: message
+            .mentions
+            .into_iter()
+            .map(|mention| model::Mention {
+                user: model::UserId(snowflake(mention.id)),
+                nick: mention.member.and_then(|member| member.nick),
+                user_name: mention.name,
+            })
+            .collect(),
+        mentioned_roles: roles(&message.mention_roles),
+        mentions_everyone: message.mention_everyone,
+    }
+}
+
+fn reply_preview(original: Message) -> model::ReplyPreview {
+    let author = user(&original.author);
+    model::ReplyPreview {
+        author_name: original
+            .member
+            .and_then(|member| member.nick)
+            .unwrap_or_else(|| author.display_name().to_owned()),
+        content: original.content,
     }
 }
 

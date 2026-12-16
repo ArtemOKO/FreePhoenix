@@ -5,7 +5,7 @@
 use gpui_kit::{
     App, Global, Hsla, Pixels,
     component::{Theme, ThemeMode},
-    px, rgb,
+    px, rgb, rgba,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +33,14 @@ pub struct Colors {
     pub text: Hsla,
     pub text_muted: Hsla,
     pub accent: Hsla,
+    /// Behind names of people, roles and channels in a text.
+    pub mention: Hsla,
+    /// Behind a message that calls the user.
+    pub calls_me: Hsla,
+    /// Behind code.
+    pub code: Hsla,
+    /// Covers a spoiler until it is clicked.
+    pub spoiler: Hsla,
     /// Text and icons drawn on the accent color.
     pub on_accent: Hsla,
     /// Errors and failed messages.
@@ -51,7 +59,12 @@ pub struct Spacing {
 pub struct TextSizes {
     pub small: Pixels,
     pub body: Pixels,
+    /// Code on lines of its own.
+    pub code: Pixels,
     pub heading: Pixels,
+    /// Biggest headings in messages.
+    pub heading_1: Pixels,
+    pub heading_2: Pixels,
     pub title: Pixels,
 }
 
@@ -72,6 +85,8 @@ pub struct Sizes {
     pub avatar: Pixels,
     pub unread_mark: Pixels,
     pub login_form: Pixels,
+    /// The tallest quote of a message in a question about it.
+    pub quote: Pixels,
     /// Usual height of a message, for the scrollbar before all are measured.
     pub message_estimate: Pixels,
 }
@@ -92,6 +107,10 @@ impl Tokens {
                 text: rgb(0xf2edf4).into(),
                 text_muted: rgb(0xa79dae).into(),
                 accent: rgb(0xff7a3d).into(),
+                mention: rgba(0xff7a3d26).into(),
+                calls_me: rgba(0xff7a3d14).into(),
+                code: rgb(0x100e13).into(),
+                spoiler: rgb(0x4a4152).into(),
                 on_accent: rgb(0x1b0e06).into(),
                 danger: rgb(0xff6b6b).into(),
             },
@@ -104,7 +123,10 @@ impl Tokens {
             text: TextSizes {
                 small: px(12.),
                 body: px(15.),
+                code: px(13.),
                 heading: px(17.),
+                heading_1: px(23.),
+                heading_2: px(20.),
                 title: px(28.),
             },
             radius: Radius {
@@ -120,6 +142,7 @@ impl Tokens {
                 avatar: px(40.),
                 unread_mark: px(8.),
                 login_form: px(420.),
+                quote: px(96.),
                 message_estimate: px(56.),
             },
         }

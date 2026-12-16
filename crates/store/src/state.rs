@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use freephoenix_model::{
-    Channel, ChannelId, ChannelKind, Connection, Event, Guild, GuildId, Permissions, User,
+    Channel, ChannelId, ChannelKind, Connection, Event, Guild, GuildId, Message, MessageKind,
+    Permissions, User,
 };
 
 use crate::{Splice, Timeline, channel_permissions};
@@ -88,6 +89,39 @@ impl State {
         self.guild(channel.guild)
             .map(|guild| channel_permissions(guild, me.id, channel))
             .unwrap_or_default()
+    }
+
+    pub fn can_edit(&self, message: &Message) -> bool {
+        self.is_mine(message) && message.kind == MessageKind::Regular
+    }
+
+    pub fn can_delete(&self, message: &Message) -> bool {
+        self.is_mine(message)
+            || self
+                .permissions(message.channel)
+                .contains(Permissions::MANAGE_MESSAGES)
+    }
+
+    fn is_mine(&self, message: &Message) -> bool {
+        self.me
+            .as_ref()
+            .is_some_and(|me| me.id == message.author.id)
+    }
+
+    /// Whether the message calls the signed-in account.
+    pub fn mentions_me(&self, message: &Message) -> bool {
+        let Some(me) = &self.me else { return false };
+        message.mentions_everyone
+            || message.mentions.iter().any(|it| it.user == me.id)
+            || self
+                .channel(message.channel)
+                .and_then(|channel| self.guild(channel.guild))
+                .is_some_and(|guild| {
+                    message
+                        .mentioned_roles
+                        .iter()
+                        .any(|role| guild.my_roles.contains(role))
+                })
     }
 
     /// The channels that the account can see, in the order of the official
@@ -321,6 +355,30 @@ mod tests {
 
     fn state(guild: Guild) -> State {
         State::restore(user(ME), vec![guild])
+    }
+
+    #[test]
+    fn knows_whose_message_it_is() {
+        let mut guild = guild(1);
+        guild.channels = vec![channel(1, 10)];
+        for role in &mut guild.roles {
+            role.permissions = Permissions::VIEW_CHANNEL;
+        }
+        let state = state(guild);
+        let mut message = message(10, 1, "text");
+        message.author = user(ME);
+        assert!(state.can_edit(&message) && state.can_delete(&message));
+        message.kind = MessageKind::Pinned;
+        assert!(!state.can_edit(&message));
+
+        message.author = user(ME + 1);
+        assert!(!state.can_delete(&message) && !state.mentions_me(&message));
+        message.mentions = vec![freephoenix_model::Mention {
+            user: user(ME).id,
+            nick: None,
+            user_name: "me".to_owned(),
+        }];
+        assert!(state.mentions_me(&message));
     }
 
     fn created(channel: u64, id: u64) -> Event {

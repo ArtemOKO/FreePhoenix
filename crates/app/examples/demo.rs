@@ -23,6 +23,16 @@ const GENERAL: u64 = 101;
 const RULES: u64 = 102;
 const RUST: u64 = 103;
 
+const FORMATTING: &str = "**bold** *italic* ***both*** __underline__ ~~strike~~ `code` \
+    ||a secret 🔥 spoiler|| and https://example.com/a_b_c, \
+    [a masked link](https://example.com/hidden), <#101>, <#999>, <@42>, @everyone, \
+    <:fire:123>, <t:1767225600:F>";
+
+const LISTS: &str = "# Heading\n## Smaller\n### Smallest\n-# a small note\n\
+    - one **bold** item\n  - an inner item\n1. first\n2. second\n\
+    > a quote\n> with `code`\n\
+    ```rust\nfn main() {\n    println!(\"Привет\");\n}\n```\nafter the code";
+
 fn main() -> Result<std::process::ExitCode, Box<dyn Error>> {
     let started = Instant::now();
     let runtime = tokio::runtime::Runtime::new()?;
@@ -90,6 +100,30 @@ fn fill(server: &MockDiscord) {
         "Игры и музыка",
         vec![mock::channel(201, 0, "общий", 0, None)],
     ));
+
+    server.post(RUST, &anna(), FORMATTING);
+    server.post(RUST, &anna(), LISTS);
+    let question = server.post(RUST, &boris(), "Как тебе **новая** разметка?");
+    server.post_with(
+        RUST,
+        &anna(),
+        "Отлично! <@1000>, посмотри",
+        |message| {
+            let original = mock::message(question, RUST, &boris(), "Как тебе **новая** разметка?");
+            mock::make_reply(message, question, Some(original));
+            let mut bot = mock::bot();
+            bot["public_flags"] = json!(0);
+            message["mentions"] = json!([bot]);
+        },
+    );
+    server.post_with(
+        RUST,
+        &boris(),
+        "Ответ на удалённое",
+        |message| {
+            mock::make_reply(message, 5, None);
+        },
+    );
 
     server.add_history(RULES, &anna(), ["Be kind.".to_owned()]);
     for index in 0..60 {

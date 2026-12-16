@@ -33,12 +33,28 @@ pub trait Rest: Send + Sync {
         limit: u16,
     ) -> BoxFuture<'_, Result<Vec<Message>, ApiError>>;
 
-    /// Sends a text message and returns it as Discord stored it.
+    /// Sends a text message and returns it as Discord stored it. `reply_to`
+    /// is a message of the same channel.
     fn send_message(
         &self,
         channel: ChannelId,
         content: String,
+        reply_to: Option<MessageId>,
     ) -> BoxFuture<'_, Result<Message, ApiError>>;
+
+    /// Replaces the text of an own message.
+    fn edit_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        content: String,
+    ) -> BoxFuture<'_, Result<Message, ApiError>>;
+
+    fn delete_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> BoxFuture<'_, Result<(), ApiError>>;
 }
 
 /// A signed-in account. Dropping it closes the connection.

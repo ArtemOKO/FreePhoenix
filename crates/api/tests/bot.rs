@@ -9,7 +9,7 @@ use freephoenix_api::{
     ApiError, Session, Update, bot,
     mock::{self, MockDiscord},
 };
-use freephoenix_model::{ChannelId, Connection, Event, Guild, Message};
+use freephoenix_model::{ChannelId, Connection, Event, Guild, Message, MessageId};
 use serde_json::json;
 use tokio::time::timeout;
 
@@ -124,17 +124,77 @@ async fn sends_messages_and_reports_refusals() {
     let session = connect(&server).await;
     let sent = session
         .rest
-        .send_message(channel(), "hello".to_owned())
+        .send_message(channel(), "hello".to_owned(), None)
         .await
         .unwrap();
     assert_eq!(sent.content, "hello");
     assert_eq!(sent.author.id, session.me.id);
 
     server.fail_sending(true);
-    let refused = session.rest.send_message(channel(), "again".to_owned());
+    let refused = session
+        .rest
+        .send_message(channel(), "again".to_owned(), None);
     assert_eq!(refused.await, Err(ApiError::Forbidden));
-    let too_long = session.rest.send_message(channel(), "x".repeat(4001));
+    let too_long = session.rest.send_message(channel(), "x".repeat(4001), None);
     assert!(matches!(too_long.await, Err(ApiError::Refused(_))));
+}
+
+#[tokio::test]
+async fn replies_edits_and_deletes() {
+    let server = server().await;
+    let anna = mock::person(2, "anna", "Anna");
+    let question = MessageId::new(server.post(CHANNEL, &anna, "a question")).unwrap();
+    let session = connect(&server).await;
+    let rest = &session.rest;
+
+    let answer = rest
+        .send_message(channel(), "an answer".to_owned(), Some(question))
+        .await
+        .unwrap();
+    let reply = answer.reply_to.unwrap();
+    assert_eq!(reply.message, question);
+    let preview = reply.preview.unwrap();
+    assert_eq!(preview.author_name, "Anna");
+    assert_eq!(preview.content, "a question");
+
+    let edited = rest
+        .edit_message(channel(), answer.id, "a better answer".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(edited.content, "a better answer");
+    assert!(edited.edited);
+    let other = rest.edit_message(channel(), question, "mine now".to_owned());
+    assert_eq!(other.await, Err(ApiError::Forbidden));
+
+    rest.delete_message(channel(), answer.id).await.unwrap();
+    let again = rest.delete_message(channel(), answer.id).await;
+    assert!(matches!(again, Err(ApiError::Refused(_))), "{again:?}");
+    let left = rest.messages(channel(), None, 50).await.unwrap();
+    assert_eq!(left.len(), 1);
+}
+
+#[tokio::test]
+async fn keeps_who_is_mentioned() {
+    let server = server().await;
+    let mut session = connect(&server).await;
+    wait_for_guild(&mut session).await;
+    let anna = mock::person(2, "anna", "Anna");
+    server.post_with(CHANNEL, &anna, "<@3> <@&5>", |message| {
+        let mut boris = mock::person(3, "boris", "Boris");
+        boris["public_flags"] = json!(0);
+        boris["member"] = json!({
+            "nick": "Бо", "roles": [], "joined_at": null,
+            "deaf": false, "mute": false, "flags": 0,
+        });
+        message["mentions"] = json!([boris]);
+        message["mention_roles"] = json!(["5"]);
+        mock::make_reply(message, 77, None);
+    });
+    let message = wait_for_message(&mut session).await;
+    assert_eq!(message.mentions[0].nick.as_deref(), Some("Бо"));
+    assert_eq!(message.mentioned_roles[0].get(), 5);
+    assert!(!message.mentions_everyone);
+    assert_eq!(message.reply_to.unwrap().preview, None, "it was deleted");
 }
 
 #[tokio::test]

@@ -112,11 +112,12 @@ async fn signs_in_loads_and_sends() {
     assert!(!page.has_older);
     assert_eq!(page.messages.len(), 30);
 
-    let (pending, _) = timeline.add_pending("hello".to_owned());
+    let (pending, _) = timeline.add_pending("hello".to_owned(), None);
     send(Command::Send {
         channel: channel(),
         pending,
         content: "hello".to_owned(),
+        reply_to: None,
     });
     let sent = wait_for(&bridge, |update| match update {
         Update::Sent { result, .. } => Some(result.unwrap()),
@@ -124,6 +125,38 @@ async fn signs_in_loads_and_sends() {
     })
     .await;
     assert_eq!(sent.content, "hello");
+
+    send(Command::Edit {
+        channel: channel(),
+        message: sent.id,
+        content: "bye".to_owned(),
+    });
+    let edited = wait_for(&bridge, |update| match update {
+        Update::Edited { message, result } => Some((message, result)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(edited, (sent.id, Ok(())));
+    let delete = || Command::Delete {
+        channel: channel(),
+        message: sent.id,
+    };
+    send(delete());
+    wait_for(&bridge, |update| match update {
+        Update::Event(Event::MessagesRemoved { messages, .. }) => {
+            assert_eq!(messages, [sent.id]);
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+    send(delete());
+    let notice = wait_for(&bridge, |update| match update {
+        Update::Notice(text) => Some(text),
+        _ => None,
+    })
+    .await;
+    assert!(notice.contains("not deleted"), "{notice}");
 
     drop(bridge);
     core.wait_until_stopped();

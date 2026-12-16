@@ -8,6 +8,7 @@ mod feed;
 mod format;
 mod login;
 mod main_view;
+mod rich_text;
 mod shell;
 pub mod theme;
 

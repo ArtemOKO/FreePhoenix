@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use crate::{
     Bridge, Command, Update,
-    feed::{Feed, StructureChanged},
+    feed::{Feed, OpenChannel, StructureChanged},
     format,
     theme::{ActiveTokens, Tokens},
 };
@@ -27,7 +27,7 @@ pub struct MainView {
     /// The channel to return to on each server.
     last_channels: HashMap<GuildId, ChannelId>,
     notice: Option<SharedString>,
-    _events: Subscription,
+    _events: [Subscription; 2],
 }
 
 impl MainView {
@@ -47,13 +47,21 @@ impl MainView {
                 cx.notify();
             },
         );
+        let links = cx.subscribe_in(&feed, window, |this, feed, event, window, cx| {
+            let OpenChannel(channel) = *event;
+            let guild = feed.read(cx).state().channel(channel).map(|it| it.guild);
+            if let Some(guild) = guild {
+                this.guild = Some(guild);
+                this.open_channel(guild, channel, window, cx);
+            }
+        });
         let mut this = Self {
             bridge,
             feed,
             guild: None,
             last_channels: HashMap::new(),
             notice: None,
-            _events: events,
+            _events: [events, links],
         };
         this.choose_guild_if_needed(window, cx);
         this
@@ -63,7 +71,7 @@ impl MainView {
         self.feed.update(cx, |feed, cx| feed.set_me(me, cx));
     }
 
-    pub fn apply(&mut self, update: Update, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn apply(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
         self.feed.update(cx, |feed, cx| match update {
             Update::Event(event) => feed.apply_event(event, cx),
             Update::Cached { channel, messages } => feed.cached(channel, messages, cx),
@@ -74,6 +82,7 @@ impl MainView {
                 pending,
                 result,
             } => feed.sent(channel, pending, result, cx),
+            Update::Edited { message, result } => feed.edited(message, result, window, cx),
             Update::Notice(text) => {
                 self.notice = Some(text.into());
                 cx.notify();

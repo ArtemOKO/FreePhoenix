@@ -7,7 +7,7 @@ use crate::{Change, State};
 
 /// Grows when the tables or the stored types change. Older files are deleted:
 /// Discord still has everything in them.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 const FILE: &str = "cache.sqlite3";
 

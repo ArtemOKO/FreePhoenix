@@ -16,7 +16,7 @@ use std::{
 use async_channel::{Receiver, Sender};
 use freephoenix_api::{ApiError, Rest, Session, Update as ApiUpdate};
 use freephoenix_auth::{SecretToken, SignIn, TokenStore, TokenStoreError};
-use freephoenix_model::{ChannelId, Connection, Event, Message};
+use freephoenix_model::{ChannelId, Connection, Event, Message, MessageId};
 use freephoenix_store::{Cache, CacheError, PendingId};
 use freephoenix_ui::{Bridge, Command, Page, Update};
 use tokio::sync::mpsc;
@@ -129,6 +129,8 @@ enum Done {
     Newest(ChannelId, Result<Vec<Message>, ApiError>),
     Older(ChannelId, Result<Vec<Message>, ApiError>),
     Sent(ChannelId, PendingId, Result<Message, ApiError>),
+    Edited(MessageId, Result<Message, ApiError>),
+    Deleted(ChannelId, MessageId, Result<(), ApiError>),
     Notice(String),
 }
 
@@ -297,12 +299,38 @@ impl<S: SignIn + 'static> Worker<S> {
                 channel,
                 pending,
                 content,
+                reply_to,
             } => {
                 let Some(rest) = self.rest() else {
                     return self.sent(channel, pending, Err(ApiError::Network)).await;
                 };
                 self.spawn(async move {
-                    Done::Sent(channel, pending, rest.send_message(channel, content).await)
+                    let result = rest.send_message(channel, content, reply_to).await;
+                    Done::Sent(channel, pending, result)
+                });
+                Ok(())
+            }
+            Command::Edit {
+                channel,
+                message,
+                content,
+            } => {
+                let Some(rest) = self.rest() else {
+                    return self.edited(message, Err(ApiError::Network)).await;
+                };
+                self.spawn(async move {
+                    let result = rest.edit_message(channel, message, content).await;
+                    Done::Edited(message, result)
+                });
+                Ok(())
+            }
+            Command::Delete { channel, message } => {
+                let Some(rest) = self.rest() else {
+                    return self.deleted(channel, message, Err(ApiError::Network)).await;
+                };
+                self.spawn(async move {
+                    let result = rest.delete_message(channel, message).await;
+                    Done::Deleted(channel, message, result)
                 });
                 Ok(())
             }
@@ -379,6 +407,8 @@ impl<S: SignIn + 'static> Worker<S> {
             }
             Done::Older(channel, result) => self.older_loaded(channel, result).await,
             Done::Sent(channel, pending, result) => self.sent(channel, pending, result).await,
+            Done::Edited(message, result) => self.edited(message, result).await,
+            Done::Deleted(channel, message, result) => self.deleted(channel, message, result).await,
             Done::Notice(text) => self.send(Update::Notice(text)).await,
         }
     }
@@ -433,6 +463,53 @@ impl<S: SignIn + 'static> Worker<S> {
         .await
     }
 
+    async fn edited(
+        &mut self,
+        message: MessageId,
+        result: Result<Message, ApiError>,
+    ) -> Result<(), Stopped> {
+        let result = match result {
+            Ok(message) => {
+                self.on_event(Event::MessageChanged(Box::new(message)))
+                    .await?;
+                Ok(())
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        self.send(Update::Edited { message, result }).await
+    }
+
+    async fn deleted(
+        &mut self,
+        channel: ChannelId,
+        message: MessageId,
+        result: Result<(), ApiError>,
+    ) -> Result<(), Stopped> {
+        match result {
+            // The gateway says the same, but it can be late or disconnected.
+            Ok(()) => {
+                self.on_event(Event::MessagesRemoved {
+                    channel,
+                    messages: vec![message],
+                })
+                .await
+            }
+            Err(error) => {
+                self.send(Update::Notice(format!(
+                    "The message was not deleted: {error}."
+                )))
+                .await
+            }
+        }
+    }
+
+    async fn on_event(&mut self, event: Event) -> Result<(), Stopped> {
+        let live = std::mem::take(&mut self.live);
+        self.with_cache(|cache| cache.apply(&event, |channel| live.contains(&channel)));
+        self.live = live;
+        self.send(Update::Event(event)).await
+    }
+
     async fn on_api_update(&mut self, update: Option<ApiUpdate>) -> Result<(), Stopped> {
         match update {
             Some(ApiUpdate::Event(event)) => {
@@ -441,10 +518,7 @@ impl<S: SignIn + 'static> Worker<S> {
                     self.retry_delay = FIRST_RETRY_DELAY;
                     self.live.clear();
                 }
-                let live = std::mem::take(&mut self.live);
-                self.with_cache(|cache| cache.apply(&event, |channel| live.contains(&channel)));
-                self.live = live;
-                self.send(Update::Event(event)).await
+                self.on_event(event).await
             }
             Some(ApiUpdate::MessageContentDenied) => {
                 self.send(Update::Notice(

@@ -7,7 +7,9 @@ use freephoenix_model::{
     Channel, ChannelId, ChannelKind, Connection, Event, Guild, GuildId, Message, MessageId,
     MessageKind, Permissions, Role, User, UserId,
 };
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AppContext as _, Modifiers, TestAppContext, VisualTestContext, base::Root, point, px,
+};
 
 use crate::{Bridge, Command, Page, Shell, Update};
 
@@ -32,7 +34,11 @@ fn open(cx: &mut TestAppContext) -> (Core, &mut VisualTestContext) {
     let (commands, command_receiver) = async_channel::unbounded();
     let (update_sender, updates) = async_channel::unbounded();
     let bridge = Bridge { commands, updates };
-    let (_, cx) = cx.add_window_view(|window, cx| Shell::new(bridge, "1.2.3", window, cx));
+    // The same as in the program: dialogs are drawn by the root view.
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| Shell::new(bridge, "1.2.3", window, cx));
+        Root::new(shell, window, cx)
+    });
     let core = Core {
         updates: update_sender,
         commands: command_receiver,
@@ -91,6 +97,9 @@ fn message(id: u64, author: u64) -> Message {
         stickers: Vec::new(),
         embed_count: 0,
         reply_to: None,
+        mentions: Vec::new(),
+        mentioned_roles: Vec::new(),
+        mentions_everyone: false,
     }
 }
 
@@ -205,4 +214,91 @@ fn survives_errors_and_lost_channels(cx: &mut TestAppContext) {
         Update::Event(Event::GuildRemoved(GuildId::new(2).unwrap())),
         cx,
     );
+}
+
+/// Opens a channel with messages 50 and 51 of somebody and 52 of our own.
+fn open_channel(core: &Core, cx: &mut VisualTestContext) -> ChannelId {
+    restore(core, vec![guild(1, &[10])], cx);
+    core.next();
+    let channel = ChannelId::new(10).unwrap();
+    let result = Ok(Page {
+        messages: vec![message(50, 2), message(51, 2), message(52, 1)],
+        has_older: false,
+    });
+    core.send(Update::Newest { channel, result }, cx);
+    channel
+}
+
+#[gpui_kit::test]
+fn edits_the_last_own_message(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    open_channel(&core, cx);
+    cx.simulate_keystrokes("up");
+    cx.simulate_input(" more");
+    cx.simulate_keystrokes("enter");
+    let Some(Command::Edit {
+        message, content, ..
+    }) = core.next()
+    else {
+        panic!("nothing was changed");
+    };
+    assert_eq!((message.get(), content.as_str()), (52, "text 52 more"));
+    cx.simulate_keystrokes("enter");
+    assert!(core.next().is_none(), "already on its way");
+
+    // After an error the text is still there.
+    let result = Err("offline".to_owned());
+    core.send(Update::Edited { message, result }, cx);
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(core.next(), Some(Command::Edit { .. })));
+    let result = Ok(());
+    core.send(Update::Edited { message, result }, cx);
+    cx.simulate_input("new");
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(core.next(), Some(Command::Send { content, .. }) if content == "new"));
+}
+
+#[gpui_kit::test]
+fn escape_cancels_an_edit(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    open_channel(&core, cx);
+    cx.simulate_keystrokes("up");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("enter");
+    assert!(core.next().is_none(), "the field is empty again");
+    cx.simulate_input("draft");
+    cx.simulate_keystrokes("up enter");
+    assert!(matches!(core.next(), Some(Command::Send { content, .. }) if content == "draft"));
+}
+
+#[gpui_kit::test]
+fn asks_before_deleting(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    open_channel(&core, cx);
+    // Saving an empty text means deleting.
+    cx.simulate_keystrokes("up ctrl-a backspace enter");
+    assert!(core.next().is_none(), "not before the question");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(core.next(), Some(Command::Delete { message, .. }) if message.get() == 52));
+
+    cx.simulate_keystrokes("up ctrl-a backspace enter");
+    cx.simulate_keystrokes("shift-tab enter");
+    assert!(core.next().is_none(), "Cancel had the focus");
+}
+
+#[gpui_kit::test]
+fn the_mouse_opens_spoilers_and_replies(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    open_channel(&core, cx);
+    // The first of the buttons.
+    let place = cx.debug_bounds("actions-51").unwrap().origin + point(px(12.), px(12.));
+    cx.simulate_mouse_move(place, None, Modifiers::default());
+    cx.simulate_click(place, Modifiers::default());
+    cx.simulate_input("answer");
+    cx.simulate_keystrokes("enter");
+    let Some(Command::Send { reply_to, .. }) = core.next() else {
+        panic!("nothing was sent");
+    };
+    assert_eq!(reply_to.map(MessageId::get), Some(51));
 }

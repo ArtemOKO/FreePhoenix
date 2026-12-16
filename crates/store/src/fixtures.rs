@@ -68,5 +68,8 @@ pub fn message(channel: u64, id: u64, text: &str) -> Message {
         stickers: Vec::new(),
         embed_count: 0,
         reply_to: None,
+        mentions: Vec::new(),
+        mentioned_roles: Vec::new(),
+        mentions_everyone: false,
     }
 }

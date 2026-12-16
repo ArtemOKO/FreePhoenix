@@ -22,6 +22,16 @@ pub enum Command {
         channel: ChannelId,
         pending: PendingId,
         content: String,
+        reply_to: Option<MessageId>,
+    },
+    Edit {
+        channel: ChannelId,
+        message: MessageId,
+        content: String,
+    },
+    Delete {
+        channel: ChannelId,
+        message: MessageId,
     },
 }
 
@@ -58,6 +68,12 @@ pub enum Update {
         channel: ChannelId,
         pending: PendingId,
         result: Result<Box<Message>, String>,
+    },
+    /// The answer to [`Command::Edit`]. The changed message itself comes as
+    /// an event before it.
+    Edited {
+        message: MessageId,
+        result: Result<(), String>,
     },
 }
 

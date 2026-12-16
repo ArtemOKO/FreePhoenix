@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ChannelId, MessageId, User};
+use crate::{ChannelId, MessageId, RoleId, User, UserId};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -20,7 +20,12 @@ pub struct Message {
     /// Names of the stickers.
     pub stickers: Vec<String>,
     pub embed_count: usize,
-    pub reply_to: Option<ReplyPreview>,
+    pub reply_to: Option<Reply>,
+    /// The people that the text mentions, with their names.
+    pub mentions: Vec<Mention>,
+    pub mentioned_roles: Vec<RoleId>,
+    /// `@everyone` or `@here` in the text really called everyone.
+    pub mentions_everyone: bool,
 }
 
 impl Message {
@@ -50,6 +55,22 @@ pub enum MessageKind {
 pub struct Attachment {
     pub file_name: String,
     pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mention {
+    pub user: UserId,
+    /// The name on this server, if Discord sent one.
+    pub nick: Option<String>,
+    /// Discord does not send the display name here.
+    pub user_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    pub message: MessageId,
+    /// `None` when the original was deleted or Discord did not send it.
+    pub preview: Option<ReplyPreview>,
 }
 
 /// The message that a reply answers.
