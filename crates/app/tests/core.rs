@@ -1,5 +1,8 @@
 //! The core with everything except the window, against the fake Discord.
 
+// Clippy lets only the test functions themselves use these, not their helpers.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::{path::Path, sync::Arc, time::Duration};
 
 use freephoenix_api::mock::{self, MockDiscord};

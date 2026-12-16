@@ -164,13 +164,13 @@ impl MainView {
                             .justify_center()
                             .cursor_pointer()
                             .rounded(tokens.radius.panel)
-                            .bg(tokens.colors.surface)
-                            .hover(|style| style.bg(tokens.colors.hover))
-                            .when(selected, |button| {
-                                button
+                            .map(|button| match selected {
+                                true => button
                                     .bg(tokens.colors.accent)
-                                    .text_color(tokens.colors.on_accent)
-                                    .hover(|style| style.bg(tokens.colors.accent))
+                                    .text_color(tokens.colors.on_accent),
+                                false => button
+                                    .bg(tokens.colors.surface)
+                                    .hover(|style| style.bg(tokens.colors.hover)),
                             })
                             .child(format::initials(&guild.name))
                             .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))

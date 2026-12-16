@@ -12,8 +12,10 @@ mod shell;
 pub mod theme;
 
 pub use bridge::{Bridge, Command, Page, Update};
-pub use feed::Feed;
 pub use shell::Shell;
+
+#[cfg(test)]
+mod tests;
 
 use gpui_kit::App;
 

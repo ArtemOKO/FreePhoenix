@@ -1,5 +1,8 @@
 //! The whole bot connection against the fake Discord. Never the real one.
 
+// Clippy lets only the test functions themselves use these, not their helpers.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::time::Duration;
 
 use freephoenix_api::{

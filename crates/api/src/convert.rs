@@ -210,7 +210,7 @@ pub fn event(event: Event, me: model::UserId) -> Option<model::Event> {
             channel: model::ChannelId(snowflake(delete.id)),
         },
         Event::MessageCreate(create) => {
-            model::Event::MessageCreated(Box::new(message((*create).message)))
+            model::Event::MessageCreated(Box::new(message(create.message)))
         }
         Event::MessageUpdate(update) => {
             model::Event::MessageChanged(Box::new(message((*update).0)))

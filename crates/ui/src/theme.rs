@@ -72,6 +72,8 @@ pub struct Sizes {
     pub avatar: Pixels,
     pub unread_mark: Pixels,
     pub login_form: Pixels,
+    /// Usual height of a message, for the scrollbar before all are measured.
+    pub message_estimate: Pixels,
 }
 
 impl Global for Tokens {}
@@ -118,6 +120,7 @@ impl Tokens {
                 avatar: px(40.),
                 unread_mark: px(8.),
                 login_form: px(420.),
+                message_estimate: px(56.),
             },
         }
     }
@@ -157,6 +160,12 @@ pub fn apply(tokens: Tokens, cx: &mut App) {
         theme.colors.popover_foreground = colors.text;
         theme.colors.primary = colors.accent;
         theme.colors.primary_foreground = colors.on_accent;
+        theme.colors.primary_hover = colors.accent.opacity(0.9);
+        theme.colors.primary_active = colors.accent.opacity(0.8);
+        theme.colors.button_primary = theme.colors.primary;
+        theme.colors.button_primary_foreground = theme.colors.primary_foreground;
+        theme.colors.button_primary_hover = theme.colors.primary_hover;
+        theme.colors.button_primary_active = theme.colors.primary_active;
         theme.font_size = tokens.text.body;
         theme.radius = tokens.radius.control;
         theme.radius_lg = tokens.radius.panel;

@@ -71,8 +71,11 @@ impl Feed {
         Self {
             bridge,
             state: State::restore(me, guilds),
-            list: cx
-                .new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom)),
+            list: cx.new(|cx| {
+                MessageScrollerState::new(0, cx)
+                    .with_alignment(ListAlignment::Bottom)
+                    .with_uniform_item_height(cx.tokens().size.message_estimate)
+            }),
             composer,
             drafts: HashMap::new(),
             load_error: None,
@@ -84,10 +87,6 @@ impl Feed {
 
     pub fn state(&self) -> &State {
         &self.state
-    }
-
-    pub fn list(&self) -> &Entity<MessageScrollerState> {
-        &self.list
     }
 
     pub fn set_me(&mut self, me: User, cx: &mut Context<Self>) {

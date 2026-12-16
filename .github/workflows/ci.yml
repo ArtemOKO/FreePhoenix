@@ -41,6 +41,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      # The Linux runner has no keyring service.
+      - name: Test Credential Manager
+        if: runner.os == 'Windows'
+        run: cargo test -p freephoenix-auth --locked -- --ignored
       - name: Build
         run: cargo build --workspace --locked
 

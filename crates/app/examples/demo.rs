@@ -105,7 +105,9 @@ fn fill(server: &MockDiscord) {
 }
 
 async fn chat(server: Arc<MockDiscord>) {
-    for index in 1.. {
+    let mut index = 0_u64;
+    loop {
+        index += 1;
         tokio::time::sleep(Duration::from_secs(5)).await;
         let (channel, author) = match index % 3 {
             0 => (RUST, anna()),

@@ -2122,7 +2122,7 @@ dependencies = [
 
 [[package]]
 name = "freephoenix"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "freephoenix-api",
@@ -2144,7 +2144,7 @@ dependencies = [
 
 [[package]]
 name = "freephoenix-api"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "axum",
  "freephoenix-api",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "freephoenix-auth"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "freephoenix-api",
  "keyring",
@@ -2173,11 +2173,11 @@ dependencies = [
 
 [[package]]
 name = "freephoenix-media"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "freephoenix-model"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2185,7 +2185,7 @@ dependencies = [
 
 [[package]]
 name = "freephoenix-platform"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
  "libc",
@@ -2196,7 +2196,7 @@ dependencies = [
 
 [[package]]
 name = "freephoenix-store"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "freephoenix-model",
  "rusqlite",
@@ -2208,11 +2208,12 @@ dependencies = [
 
 [[package]]
 name = "freephoenix-ui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "freephoenix-auth",
  "freephoenix-model",
+ "freephoenix-platform",
  "freephoenix-store",
  "gpui-kit",
  "jiff 1.1.1",

@@ -21,4 +21,5 @@ gpui-kit.workspace = true
 jiff.workspace = true
 
 [dev-dependencies]
+freephoenix-platform.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
