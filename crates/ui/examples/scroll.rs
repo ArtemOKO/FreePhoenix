@@ -19,7 +19,7 @@ use std::{
 
 use freephoenix_model::{
     Channel, ChannelId, ChannelKind, Guild, GuildId, Message, MessageId, MessageKind, Permissions,
-    Role, User, UserId,
+    Reply, ReplyPreview, Role, User, UserId,
 };
 use freephoenix_platform::exit_without_handlers;
 use freephoenix_ui::{Bridge, Command, Page, Shell, Update};
@@ -208,13 +208,17 @@ fn account() -> Option<(User, Guild)> {
     Some((user(1, "me")?, guild))
 }
 
-/// Short and long texts, several people, Cyrillic and emoji.
+/// Short and long texts, several people, Cyrillic, emoji, markdown and replies.
 fn message(index: u64) -> Option<Message> {
-    let content = match index % 5 {
+    let content = match index % 7 {
         0 => format!("Message {index} 🔥"),
         1 => "A sentence of usual length, as people write them in a chat.".to_owned(),
         2 => format!("{index}: ") + &"довольно длинный текст, ".repeat(15),
         3 => "First line\nSecond line\nThird line".to_owned(),
+        4 => {
+            "**Bold**, *italic*, `code`, ||spoiler||, <@2> and https://example.com/page".to_owned()
+        }
+        5 => "- one\n- two\n> quote\n```rust\nfn main() {}\n```".to_owned(),
         _ => "ok".to_owned(),
     };
     Some(Message {
@@ -229,6 +233,19 @@ fn message(index: u64) -> Option<Message> {
         attachments: Vec::new(),
         stickers: Vec::new(),
         embed_count: 0,
-        reply_to: None,
+        reply_to: index
+            .is_multiple_of(11)
+            .then(|| MessageId::new(index - 5))
+            .flatten()
+            .map(|message| Reply {
+                message,
+                preview: Some(ReplyPreview {
+                    author_name: "person".to_owned(),
+                    content: "**The** text that is answered".to_owned(),
+                }),
+            }),
+        mentions: Vec::new(),
+        mentioned_roles: Vec::new(),
+        mentions_everyone: false,
     })
 }

@@ -2,6 +2,22 @@
 
 Only numbers that were really measured, with the way to repeat them.
 
+## 2026-12-17, stage 2, markdown and replies
+
+The same computer and the same way as in stage 1, but two of seven messages have
+markdown and one of eleven is a reply. Five runs:
+
+| | Up | Down |
+| --- | --- | --- |
+| Frames | 3125 | 3125 |
+| Frame time, median | 11.45, then 6.07 four times | 6.07–6.09 ms |
+| Frame time, 99 % | 20.81, then 12.11–12.21 ms | 12.14–12.76 ms |
+| Frame time, worst | 70.30, then 12.42–14.87 ms | 16.89–19.60 ms |
+| Frames over 17 ms | 138, then 0 four times | 1, 0, 0, 1, 3 |
+
+The first run right after the build was slow on the way up, the cause is not
+known. The others are as fast as in stage 1.
+
 ## 2026-12-16, stage 1
 
 The same computer, Wayland, 165 Hz screen. Binary from `cargo build --release`.
