@@ -16,14 +16,15 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
-| Server and channel list | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Initials instead of pictures until stage 2 |
-| Message history | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Plain text until stage 2 |
+| Server and channel list | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Server icons were checked only with the demo on Linux |
+| Message history | done | done | Checked with a real bot on Arch and by a tester on Windows 10. |
 | Sending text | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
 | Live updates | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
-| Markdown | in progress | in progress | Checked only with the demo on Linux. Emoji of servers are shown by name |
-| Replies, editing, deleting | in progress | in progress | Checked only with the demo on Linux |
+| Markdown | in progress | done | Checked on Arch. Emoji of servers are shown by name |
+| Replies, editing, deleting | in progress | done | Checked on Arch |
 | Reactions, emoji, stickers | planned | planned | Stage 2 |
-| Attachments and embeds | planned | planned | Stage 2 |
+| Pictures, avatars, files, embeds | in progress | in progress | Checked only with the demo on Linux. GIFs do not move, videos open in the browser |
+| Sending files | in progress | in progress | Checked only by tests |
 | Mentions | in progress | in progress | Names are shown; choosing one while writing is still to come |
 | Typing indicator | planned | planned | Stage 2 |
 | Threads and forums | planned | planned | Stage 2 |

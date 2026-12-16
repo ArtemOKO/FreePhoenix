@@ -51,18 +51,30 @@ Limits to know about:
 
 - [x] Markdown, names in mentions, spoilers, links (checked in the demo on Linux)
 - [x] Replies, jumping to the original, editing, deleting (the same)
-- [ ] The two above with a real bot on Linux and on Windows 10
-- [ ] Pictures, avatars, files and embeds, loaded and decoded off the interface thread
-- [ ] Sending files
+- [x] The two above on Arch (checked by the maintainer, 2026-12-17)
+- [ ] The same on Windows 10
+- [x] Pictures, avatars, files and embeds, loaded and decoded off the interface
+  thread (checked in the demo on Linux)
+- [ ] Sending files: written, checked only by tests. The system window to choose
+  files, pasting and dropping still have to be tried by hand
+- [ ] Pictures and files with a real bot, on Linux and on Windows 10
 - [ ] Reactions, emoji, stickers, typing indicator
 - [ ] Choosing a person, role or channel while writing a mention
 - [ ] Threads and forums
-- [ ] Scrolling measured again with pictures
+- [ ] Scrolling measured again with pictures on a computer that does nothing else
 
 How it fits together: `model::markup` parses a text into blocks and spans without
 knowing about the interface, and `ui::rich_text` draws them. Parsing happens for
 every visible message in every frame, so it has to stay linear; a test feeds it
 hostile texts.
+
+Pictures: the view asks `ui::pictures` in every frame, and what is missing goes to
+the core as `Command::LoadPicture`. `app::pictures` looks into the folder
+`pictures` of the cache (`media::DiskCache`, up to 256 MB), or downloads with
+`api::Files`, and decodes on tokio's blocking threads, six at a time, the newest
+request first. Decoded pictures stay in memory up to 64 MB. `api::Files` asks only
+Discord's own servers, without the token, and follows no redirects: another site
+would learn the user's network address.
 
 Limits to know about:
 
@@ -70,6 +82,10 @@ Limits to know about:
 - Discord sends user names, not display names, with mentions, so a person without
   a name of their own on the server is shown by user name.
 - Texts cannot be selected with the mouse yet, only copied from the menu.
+- GIFs show their first frame. A click on a video opens it in the browser, and
+  files are downloaded by the browser too.
+- Uploads show no progress and cannot be cancelled.
+- Avatars that people set for one server are not shown.
 - A reply always notifies the author of the original.
 
 ## Later stages

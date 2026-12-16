@@ -12,8 +12,8 @@ no web interface: the window is drawn on the GPU with
 
 Early development. You can sign in with the token of a bot, read the text
 channels of its servers with their history, send messages and see new ones as
-they arrive. Texts are shown as they are written: markdown, pictures, reactions,
-replies and the rest come next. Voice and direct messages do not work yet.
+they arrive. Markdown, replies, editing, deleting, pictures, files and embeds are
+being tested; reactions, emoji, threads and the rest come next. Voice and direct messages do not work yet.
 
 - [Roadmap](docs/ROADMAP.md)
 - [Feature parity with Discord](docs/PARITY.md)
@@ -99,8 +99,9 @@ same is true for the portable versions. A token in the `data` folder could be
 copied or leaked together with it, so after you move a portable copy to another
 computer you have to sign in again.
 
-**Servers and recent messages**, up to 100 per channel, are cached in an
-unencrypted file, so that the window is not empty while the app connects.
+**Servers, recent messages**, up to 100 per channel, **and pictures**, up to
+256 MB, are cached unencrypted, so that the window is not empty while the app
+connects and pictures are not downloaded again.
 Signing out deletes the token and this cache.
 
 ## Build from source
