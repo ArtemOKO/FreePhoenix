@@ -116,7 +116,13 @@ jobs:
     steps:
       - name: Install build tools
         run: |
-          apt-get update
+          # The mirror is briefly inconsistent while it syncs. Without
+          # --error-on=any a failed index would only be a warning.
+          for attempt in 1 2 3 4 5; do
+            apt-get update --error-on=any && break
+            test "$attempt" -lt 5
+            sleep 60
+          done
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates curl desktop-file-utils file git pkg-config \
             libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
