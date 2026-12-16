@@ -8,7 +8,7 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
-| Bot token | planned | planned | Stage 1 |
+| Bot token | in progress | in progress | Works with a fake Discord in tests, waits for a check with a real bot |
 | User token, typed by hand | planned | planned | Stage 4, off by default, breaks Discord's terms |
 | QR code or password sign-in | impossible | impossible | Needs the official client's private flow and its captcha |
 
@@ -16,10 +16,10 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
-| Server and channel list | planned | planned | Stage 1 |
-| Message history | planned | planned | Stage 1 |
-| Sending text | planned | planned | Stage 1 |
-| Live updates | planned | planned | Stage 1 |
+| Server and channel list | in progress | in progress | Works with a fake Discord in tests, waits for a check with a real bot. Initials instead of pictures until stage 2 |
+| Message history | in progress | in progress | Works with a fake Discord in tests, waits for a check with a real bot. Plain text until stage 2 |
+| Sending text | in progress | in progress | Works with a fake Discord in tests, waits for a check with a real bot |
+| Live updates | in progress | in progress | Works with a fake Discord in tests, waits for a check with a real bot |
 | Markdown | planned | planned | Stage 2 |
 | Replies, editing, deleting | planned | planned | Stage 2 |
 | Reactions, emoji, stickers | planned | planned | Stage 2 |

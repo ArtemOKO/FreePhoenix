@@ -2,7 +2,8 @@
 
 Start here in a new session. A box is ticked only when the item was checked.
 
-**Current stage: 1. Stage 0 was merged on 2026-12-16.**
+**Current stage: 1, waiting for the maintainer's review.** Stage 0 was merged on
+2026-12-16.
 
 ## Stage 0: foundation
 
@@ -19,16 +20,32 @@ The release workflow itself runs for the first time with the first tag.
 
 ## Stage 1: MVP with a bot token
 
-Servers, channels, a virtualized message list with history, sending, live
-updates. Ends with release v0.1.0.
+- [x] Sign-in with a bot token, kept in the system keyring (round trip checked on
+  Arch with KWallet; CI checks Credential Manager on Windows)
+- [x] Servers and channels with permissions, unread marks for this run
+- [x] Virtualized message list, history by pages, sending with retry
+- [x] Live updates, resuming, reconnecting, showing the last run while offline
+- [x] SQLite cache, deleted on sign-out
+- [x] Scrolling through 10 000 messages measured
+- [ ] Everything above with a real bot on Linux
+- [ ] The same on a real Windows computer
+- [ ] Release v0.1.0: the version is set, the tag needs the maintainer
 
-Known before starting:
+How it fits together: `app::core` runs tokio on its own threads and owns the
+connection, the cache and the keyring. It talks to the views through the two
+channels of `ui::Bridge`. The views own `store::State` and apply events to it.
+`cargo run -p freephoenix --example demo` shows the real window with a fake
+Discord (`api::mock`).
 
-- twilight 0.18.0 needs a running tokio context to create its HTTP client, and a
-  rustls crypto provider installed by hand (`ring`), or it panics.
-- Planned versions, not added until used: tokio 1.54, twilight 0.18,
-  rusqlite 0.44 (bundled SQLite), keyring 4.2, wiremock 0.6.
-- Check keyring on both systems first; it was not tried in stage 0.
+Limits to know about:
+
+- Names set for one server show up on new messages but not in the history,
+  because Discord does not send them there. Stage 3 loads members.
+- Sending again after a timeout can send a message twice: we do not use Discord's
+  `enforce_nonce` yet.
+- Bots do not get the order of servers, so they are sorted by name.
+- twilight does not report a short break when it reconnects at once, so the
+  status stays "Online". No events are lost.
 
 ## Later stages
 
@@ -53,3 +70,5 @@ Known before starting:
   process without those handlers (`crates/platform/src/exit.rs`), and 120 runs
   passed. Check again after a GPUI update. Not reported upstream yet.
 - GPUI logs two font warnings at start on Linux. They are harmless.
+- GPUI 0.3.0 cannot take pictures of its windows on Linux, so the `gpui-kit`
+  driver can click and type there but not make screenshots.
