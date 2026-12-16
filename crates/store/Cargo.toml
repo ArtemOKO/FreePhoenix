@@ -13,4 +13,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+freephoenix-model.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
