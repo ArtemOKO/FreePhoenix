@@ -2,8 +2,8 @@
 
 Start here in a new session. A box is ticked only when the item was checked.
 
-**Current stage: 1, waiting for the maintainer's review.** Stage 0 was merged on
-2026-12-16.
+**Current stage: 2, on the branch `stage-2-messages`.** Stages 0 and 1 were merged
+on 2026-12-16.
 
 ## Stage 0: foundation
 
@@ -16,7 +16,7 @@ Start here in a new session. A box is ticked only when the item was checked.
   with software rendering and removes them
 - [x] README in two languages, parity table, measurements
 
-The release workflow itself runs for the first time with the first tag.
+The release workflow ran for the first time with the tag v0.1.0.
 
 ## Stage 1: MVP with a bot token
 
@@ -29,7 +29,7 @@ The release workflow itself runs for the first time with the first tag.
 - [x] Scrolling through 10 000 messages measured
 - [x] Everything above with a real bot on Linux (checked by the maintainer)
 - [x] The same on a real Windows 10 computer (checked by a tester)
-- [ ] Release v0.1.0: the version is set, the tag needs the maintainer
+- [x] Release v0.1.0: tagged, the workflow made the draft; the maintainer publishes it
 
 How it fits together: `app::core` runs tokio on its own threads and owns the
 connection, the cache and the keyring. It talks to the views through the two
@@ -47,10 +47,33 @@ Limits to know about:
 - twilight does not report a short break when it reconnects at once, so the
   status stays "Online". No events are lost.
 
+## Stage 2: messages
+
+- [x] Markdown, names in mentions, spoilers, links (checked in the demo on Linux)
+- [x] Replies, jumping to the original, editing, deleting (the same)
+- [ ] The two above with a real bot on Linux and on Windows 10
+- [ ] Pictures, avatars, files and embeds, loaded and decoded off the interface thread
+- [ ] Sending files
+- [ ] Reactions, emoji, stickers, typing indicator
+- [ ] Choosing a person, role or channel while writing a mention
+- [ ] Threads and forums
+- [ ] Scrolling measured again with pictures
+
+How it fits together: `model::markup` parses a text into blocks and spans without
+knowing about the interface, and `ui::rich_text` draws them. Parsing happens for
+every visible message in every frame, so it has to stay linear; a test feeds it
+hostile texts.
+
+Limits to know about:
+
+- A click on a reply works only if the original is already loaded.
+- Discord sends user names, not display names, with mentions, so a person without
+  a name of their own on the server is shown by user name.
+- Texts cannot be selected with the mouse yet, only copied from the menu.
+- A reply always notifies the author of the original.
+
 ## Later stages
 
-- **2. Messages:** markdown, replies, editing, deleting, reactions, emoji,
-  stickers, attachments, embeds, mentions, threads, forums, typing.
 - **3. Servers:** members, roles, permissions, profiles, pins, moderation, server
   and channel settings.
 - **4. User sign-in:** direct messages, groups, friends, presence, unread state,
@@ -69,6 +92,9 @@ Limits to know about:
   handlers: 4 crashes in 50 runs that quit after the first frame. We end the
   process without those handlers (`crates/platform/src/exit.rs`), and 120 runs
   passed. Check again after a GPUI update. Not reported upstream yet.
+- GPUI 0.3.0 takes no bold letters out of a variable font on Linux. Adwaita Sans is
+  one, so `theme::choose_font` looks for an installed font with a bold file. If
+  there is none, bold text looks like the rest.
 - GPUI logs two font warnings at start on Linux. They are harmless.
 - GPUI 0.3.0 cannot take pictures of its windows on Linux, so the `gpui-kit`
   driver can click and type there but not make screenshots.

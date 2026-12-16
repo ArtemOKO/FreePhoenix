@@ -20,11 +20,12 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 | Message history | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Plain text until stage 2 |
 | Sending text | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
 | Live updates | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
-| Markdown | planned | planned | Stage 2 |
-| Replies, editing, deleting | planned | planned | Stage 2 |
+| Markdown | in progress | in progress | Checked only with the demo on Linux. Emoji of servers are shown by name |
+| Replies, editing, deleting | in progress | in progress | Checked only with the demo on Linux |
 | Reactions, emoji, stickers | planned | planned | Stage 2 |
 | Attachments and embeds | planned | planned | Stage 2 |
-| Mentions and typing indicator | planned | planned | Stage 2 |
+| Mentions | in progress | in progress | Names are shown; choosing one while writing is still to come |
+| Typing indicator | planned | planned | Stage 2 |
 | Threads and forums | planned | planned | Stage 2 |
 
 ## Servers
