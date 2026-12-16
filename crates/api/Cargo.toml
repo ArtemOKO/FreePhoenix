@@ -1,0 +1,16 @@
+[package]
+name = "freephoenix-api"
+description = "Discord REST and gateway access for FreePhoenix"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+

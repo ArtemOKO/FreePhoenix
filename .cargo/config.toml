@@ -1,0 +1,4 @@
+# Link the C runtime statically so that the Windows build runs on a clean
+# system without the Visual C++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
