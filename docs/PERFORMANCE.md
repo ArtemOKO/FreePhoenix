@@ -2,6 +2,24 @@
 
 Only numbers that were really measured, with the way to repeat them.
 
+## 2026-12-17, stage 2, pictures
+
+Only a comparison: other programs kept the computer and the graphics card busy, so
+these frame times cannot be compared with the ones below. The code before pictures
+and the code after them ran in turn, two runs each, with the same messages:
+
+| Frame time, median | Up | Down |
+| --- | --- | --- |
+| Before | 10.93, 11.76 ms | 9.71, 11.07 ms |
+| After | 11.65, 11.44 ms | 11.10, 10.96 ms |
+
+With an avatar for everybody, a picture in every tenth message and a card in every
+25th, one run had 10.65 ms up and 8.74 ms down; without those pictures and cards it
+had 10.84 and 9.35 ms in the same minutes. So pictures did not make scrolling
+slower. The highest PSS with pictures was 380–386 MB in five runs. That is much
+more than the 144 MB of stage 1, and it was not found out yet what takes it. The
+executable is 55 MB.
+
 ## 2026-12-17, stage 2, markdown and replies
 
 The same computer and the same way as in stage 1, but two of seven messages have
