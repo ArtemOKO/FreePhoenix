@@ -67,7 +67,7 @@ impl AppPaths {
             None => Self::installed()?,
         };
         for path in [&paths.config, &paths.cache, &paths.logs] {
-            fs::create_dir_all(path).map_err(|source| PathsError::Create {
+            create_private_dir(path).map_err(|source| PathsError::Create {
                 path: path.clone(),
                 source,
             })?;
@@ -129,6 +129,16 @@ fn portable_root(exe: &Path, appimage: Option<&Path>) -> Option<PathBuf> {
         Some(dir) => Some(dir.join(APPIMAGE_DIR)),
         None => Some(exe_dir.join(PORTABLE_DIR)),
     }
+}
+
+/// The cache holds messages, so on Linux other users must not read new folders.
+/// On Windows a profile folder is private already.
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
 }
 
 #[cfg(test)]
