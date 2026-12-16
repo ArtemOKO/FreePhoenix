@@ -1,0 +1,30 @@
+# Build output
+/target/
+/dist/
+
+# Arch packaging leftovers
+/packaging/arch/pkg/
+/packaging/arch/src/
+/packaging/arch/*.tar.gz
+/packaging/arch/*.pkg.tar.zst
+/packaging/arch/*.log
+
+# AppImage leftovers
+/packaging/appimage/build/
+
+# Graphify knowledge graph
+graphify-out/
+
+# Secrets and local data: never commit these
+.env
+.env.*
+*.token
+/data/
+/portable
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
