@@ -27,7 +27,8 @@ The release workflow itself runs for the first time with the first tag.
 - [x] Live updates, resuming, reconnecting, showing the last run while offline
 - [x] SQLite cache, deleted on sign-out
 - [x] Scrolling through 10 000 messages measured
-- [ ] Everything above with a real bot on Linux
+- [x] Signing in with a real bot on Linux (checked by the maintainer)
+- [ ] History, sending, live updates, restarting and signing out with a real bot
 - [ ] The same on a real Windows computer
 - [ ] Release v0.1.0: the version is set, the tag needs the maintainer
 
