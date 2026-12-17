@@ -62,7 +62,8 @@ try {
     $picture = [System.Drawing.Image]::FromFile((Join-Path $Output '02-pictures.png'))
     [System.Windows.Forms.Clipboard]::SetImage($picture)
     $picture.Dispose()
-    Send $field, 'key ctrl-v'; Save-Screen '08-pasted-picture'
+    # The picture becomes a PNG file first.
+    Send $field, 'key ctrl-v'; Start-Sleep -Seconds 3; Save-Screen '08-pasted-picture'
     Send 'key enter'; Save-Screen '09-sent-files'
 
     Send 'click 180 304'; Save-Screen '10-forum'

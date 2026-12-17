@@ -66,6 +66,8 @@ Limits to know about:
 - [x] Mentions, threads and forums with a real bot on Arch (checked by the maintainer,
   2026-12-17)
 - [ ] All of stage 2 on Windows 10
+- [x] The demo on Windows Server 2025: CI goes through it with `packaging/windows/demo.ps1`
+  and keeps pictures of the screen (`windows-pictures`)
 - [ ] Emoji that look like Discord's on every system: bundled Twemoji pictures
   (CC-BY 4.0, needs a notice), never Discord's files. A step of its own
 - [x] Memory with pictures: every one is kept twice, so the limit was halved
