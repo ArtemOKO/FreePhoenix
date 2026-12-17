@@ -2,6 +2,27 @@
 
 Only numbers that were really measured, with the way to repeat them.
 
+## 2026-12-17, stage 2, memory with pictures
+
+Drawn by the processor (Mesa lavapipe) on a virtual KWin screen, because the
+graphics card had stopped several times that day (Xid 62, other programs too). So
+these numbers compare only with each other. One run each of the scrolling example,
+with 10 000 messages, 1000 pictures and 400 cards:
+
+| Limit for decoded pictures | 64 MB | 32 MB |
+| --- | --- | --- |
+| Highest PSS | 294 MB | 246 MB |
+| of it the heap | 107 MB | 75 MB |
+| of it memory of the graphics driver | 86 MB | 74 MB |
+| Frame time, median, up and down | 16.79, 16.79 ms | 16.78, 16.78 ms |
+| Frames over 34 ms, of 4269, up and down | 107, 113 | 100, 109 |
+
+It is not a leak: the memory grows for about 15 seconds and then stays the same.
+Every picture is there twice, once in our cache and once for drawing, so the limit
+counts more than double. It is 32 MB now.
+
+Not measured: the same with the graphics card and the limit of 32 MB.
+
 ## 2026-12-17, stage 2, pictures
 
 Only a comparison: other programs kept the computer and the graphics card busy, so
@@ -17,8 +38,8 @@ With an avatar for everybody, a picture in every tenth message and a card in eve
 25th, one run had 10.65 ms up and 8.74 ms down; without those pictures and cards it
 had 10.84 and 9.35 ms in the same minutes. So pictures did not make scrolling
 slower. The highest PSS with pictures was 380–386 MB in five runs. That is much
-more than the 144 MB of stage 1, and it was not found out yet what takes it. The
-executable is 55 MB.
+more than the 144 MB of stage 1; the section above says why. The limit was 64 MB
+then. The executable is 55 MB.
 
 ## 2026-12-17, stage 2, markdown and replies
 

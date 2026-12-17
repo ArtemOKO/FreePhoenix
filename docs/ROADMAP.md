@@ -63,12 +63,14 @@ Limits to know about:
 - [x] Choosing a person, role or channel while writing a mention (checked in the
   demo on Linux)
 - [x] Threads and forums: reading, old ones, creating (checked in the demo on Linux)
-- [ ] Mentions, threads and forums with a real bot on Arch
+- [x] Mentions, threads and forums with a real bot on Arch (checked by the maintainer,
+  2026-12-17)
 - [ ] All of stage 2 on Windows 10
 - [ ] Emoji that look like Discord's on every system: bundled Twemoji pictures
   (CC-BY 4.0, needs a notice), never Discord's files. A step of its own
-- [ ] Memory with pictures: up to 386 MB was measured, the cause is not known
-- [ ] Scrolling measured again with pictures on a computer that does nothing else
+- [x] Memory with pictures: every one is kept twice, so the limit was halved
+- [ ] Scrolling measured again with pictures on the graphics card. The last try ended
+  with the whole computer stopping, after the card had failed in other programs too
 
 How it fits together: `model::markup` parses a text into blocks and spans without
 knowing about the interface, and `ui::rich_text` draws them. Parsing happens for
@@ -79,7 +81,7 @@ Pictures: the view asks `ui::pictures` in every frame, and what is missing goes 
 the core as `Command::LoadPicture`. `app::pictures` looks into the folder
 `pictures` of the cache (`media::DiskCache`, up to 256 MB), or downloads with
 `api::Files`, and decodes on tokio's blocking threads, six at a time, the newest
-request first. Decoded pictures stay in memory up to 64 MB. `api::Files` asks only
+request first. Decoded pictures stay in memory up to 32 MB. `api::Files` asks only
 Discord's own servers, without the token, and follows no redirects: another site
 would learn the user's network address.
 
@@ -120,8 +122,8 @@ Limits to know about:
 
 ## Later stages
 
-- **3. Servers:** members, roles, permissions, profiles, pins, moderation, server
-  and channel settings.
+- **3. Servers:** members, roles, permissions, profiles, pins, moderation, creating
+  channels, server and channel settings.
 - **4. User sign-in:** direct messages, groups, friends, presence, unread state,
   search, notifications. Off by default, with a warning about the ban risk.
   twilight is for bots only, so this needs our own thin layer.

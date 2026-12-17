@@ -25,9 +25,9 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 | Reactions, emoji, stickers | in progress | done | Checked on Arch. Nothing moves yet, stickers cannot be sent |
 | Pictures, avatars, files, embeds | in progress | done | Checked on Arch. GIFs do not move, videos open in the browser |
 | Sending files | in progress | done | Checked on Arch |
-| Mentions | in progress | in progress | Choosing one while writing was checked only with the demo on Linux |
+| Mentions | in progress | done | Checked on Arch |
 | Typing indicator | in progress | done | Checked on Arch |
-| Threads and forums | in progress | in progress | Checked only with the demo on Linux. No private threads, tags or files in new posts |
+| Threads and forums | in progress | done | Checked on Arch. No private threads, tags or files in new posts |
 
 ## Servers
 
@@ -35,7 +35,7 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 | --- | --- | --- | --- |
 | Members, roles, profiles | planned | planned | Stage 3 |
 | Pins and moderation | planned | planned | Stage 3 |
-| Server and channel settings | planned | planned | Stage 3 |
+| Creating channels, server and channel settings | planned | planned | Stage 3 |
 
 ## Social
 
