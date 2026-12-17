@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use crate::{
     Bridge, Command, Update,
-    feed::{Feed, OpenChannel, OpenPicture, StructureChanged},
+    feed::{Feed, OpenChannel, OpenPicture, StructureChanged, symbol, unread_mark},
     format,
     pictures::{Look, Pictures},
     theme::{ActiveTokens, Tokens},
@@ -90,25 +90,37 @@ impl MainView {
     }
 
     pub fn apply(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
-        self.feed.update(cx, |feed, cx| match update {
-            Update::Event(event) => feed.apply_event(event, cx),
-            Update::Cached { channel, messages } => feed.cached(channel, messages, cx),
-            Update::Newest { channel, result } => feed.newest_loaded(channel, result, cx),
-            Update::Older { channel, result } => feed.older_loaded(channel, result, cx),
-            Update::Sent {
-                channel,
-                pending,
-                result,
-            } => feed.sent(channel, pending, result, cx),
-            Update::Edited { message, result } => feed.edited(message, result, window, cx),
-            Update::Picture { id, result } => self.pictures.loaded(&id, result, window, cx),
-            Update::Notice(text) => {
-                self.notice = Some(text.into());
-                cx.notify();
+        let notice = self.feed.update(cx, |feed, cx| {
+            match update {
+                Update::Event(event) => feed.apply_event(event, cx),
+                Update::Cached { channel, messages } => feed.cached(channel, messages, cx),
+                Update::Newest { channel, result } => feed.newest_loaded(channel, result, cx),
+                Update::Older { channel, result } => feed.older_loaded(channel, result, cx),
+                Update::Sent {
+                    channel,
+                    pending,
+                    result,
+                } => feed.sent(channel, pending, result, cx),
+                Update::Edited { message, result } => feed.edited(message, result, window, cx),
+                Update::Picture { id, result } => self.pictures.loaded(&id, result, window, cx),
+                Update::Threads { channel, result } => feed.threads_loaded(channel, result, cx),
+                Update::ThreadCreated { channel, result } => {
+                    return feed.thread_created(channel, result, window, cx);
+                }
+                Update::Members {
+                    guild,
+                    name,
+                    members,
+                } => feed.members_found(guild, name, members, cx),
+                Update::Notice(text) => return Some(text),
+                // The shell handles these.
+                Update::SignedOut { .. } | Update::Restored { .. } | Update::SignedIn(_) => {}
             }
-            // The shell handles these.
-            Update::SignedOut { .. } | Update::Restored { .. } | Update::SignedIn(_) => {}
+            None
         });
+        if let Some(notice) = notice {
+            self.notice = Some(notice.into());
+        }
         cx.notify();
     }
 
@@ -130,18 +142,23 @@ impl MainView {
     fn open_guild(&mut self, guild: GuildId, window: &mut Window, cx: &mut Context<Self>) {
         self.guild = Some(guild);
         let rows = self.feed.read(cx).state().channel_rows(guild);
-        let readable: Vec<ChannelId> = rows
+        let readable: Vec<&Channel> = rows
             .iter()
             .filter_map(|row| match row {
-                ChannelRow::Channel(channel) if channel.kind.has_timeline() => Some(channel.id),
-                _ => None,
+                ChannelRow::Channel(it) | ChannelRow::Thread(it) => Some(*it),
+                ChannelRow::Category(_) => None,
             })
+            .filter(|channel| channel.kind.can_open())
             .collect();
         let last = self.last_channels.get(&guild);
         let channel = last
-            .filter(|last| readable.contains(last))
-            .or_else(|| readable.first());
-        match channel.copied() {
+            .filter(|last| readable.iter().any(|it| it.id == **last))
+            .copied()
+            .or_else(|| {
+                let with_messages = readable.iter().find(|it| it.kind.has_timeline());
+                Some(with_messages.or(readable.first())?.id)
+            });
+        match channel {
             Some(channel) => self.open_channel(guild, channel, window, cx),
             None => self.feed.update(cx, |feed, cx| feed.open(None, window, cx)),
         }
@@ -289,17 +306,18 @@ impl MainView {
                     .child(div().truncate().child(category.name.clone()))
                     .into_any_element();
             }
-            ChannelRow::Channel(channel) => channel,
+            ChannelRow::Channel(channel) | ChannelRow::Thread(channel) => channel,
         };
         let (id, guild) = (channel.id, channel.guild);
         let state = self.feed.read(cx).state();
         let name = div().flex_1().truncate().child(channel.name.clone());
-        let symbol = match channel.kind {
-            ChannelKind::Voice => "♪",
-            _ => "#",
-        };
-        let line = line(channel).child(symbol).child(name);
-        if !channel.kind.has_timeline() {
+        let line = line(channel)
+            .when(channel.kind == ChannelKind::Thread, |line| {
+                line.pl(tokens.spacing.large)
+            })
+            .child(symbol(channel.kind))
+            .child(name);
+        if !channel.kind.can_open() {
             return line
                 .opacity(0.5)
                 .tooltip(|window, cx| {
@@ -478,14 +496,6 @@ impl MainView {
                 ),
         )
     }
-}
-
-fn unread_mark(tokens: &Tokens) -> Div {
-    div()
-        .size(tokens.size.unread_mark)
-        .flex_none()
-        .rounded_full()
-        .bg(tokens.colors.accent)
 }
 
 impl Render for MainView {

@@ -18,7 +18,8 @@ use crate::{format, theme::Tokens};
 impl Feed {
     pub(super) fn can_attach(&self) -> bool {
         self.can_send()
-            && !matches!(self.writing, Writing::Edit { .. })
+            && !matches!(self.writing, Writing::Edit { .. } | Writing::Thread(_))
+            && !self.shows_threads()
             && self.state.open_channel().is_some_and(|channel| {
                 self.state
                     .permissions(channel)

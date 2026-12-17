@@ -20,6 +20,12 @@ impl Permissions {
     pub const MANAGE_MESSAGES: Self = Self(1 << 13);
     pub const ATTACH_FILES: Self = Self(1 << 15);
     pub const READ_MESSAGE_HISTORY: Self = Self(1 << 16);
+    /// Also covers all roles, whether they allow it or not.
+    pub const MENTION_EVERYONE: Self = Self(1 << 17);
+    pub const MANAGE_THREADS: Self = Self(1 << 34);
+    pub const CREATE_PUBLIC_THREADS: Self = Self(1 << 35);
+    /// Takes the place of [`Self::SEND_MESSAGES`] there.
+    pub const SEND_MESSAGES_IN_THREADS: Self = Self(1 << 38);
 
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

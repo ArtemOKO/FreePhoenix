@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 use freephoenix_model::{
     Channel, ChannelId, ChannelKind, Connection, Event, Guild, GuildId, Message, MessageKind,
@@ -6,6 +9,9 @@ use freephoenix_model::{
 };
 
 use crate::{Splice, Timeline, channel_permissions};
+
+/// Active threads shown under a channel, besides the unread and the open one.
+const LISTED_THREADS: usize = 5;
 
 /// Messages kept for a channel that is not open.
 const CLOSED_TIMELINE_LEN: usize = 100;
@@ -40,6 +46,8 @@ pub enum Change {
 pub enum ChannelRow<'a> {
     Category(&'a Channel),
     Channel(&'a Channel),
+    /// Follows its channel.
+    Thread(&'a Channel),
 }
 
 impl State {
@@ -96,10 +104,12 @@ impl State {
     }
 
     pub fn can_delete(&self, message: &Message) -> bool {
-        self.is_mine(message)
-            || self
-                .permissions(message.channel)
-                .contains(Permissions::MANAGE_MESSAGES)
+        // The original is in another channel.
+        message.kind != MessageKind::ThreadStarter
+            && (self.is_mine(message)
+                || self
+                    .permissions(message.channel)
+                    .contains(Permissions::MANAGE_MESSAGES))
     }
 
     fn is_mine(&self, message: &Message) -> bool {
@@ -143,6 +153,8 @@ impl State {
         for channel in &guild.channels {
             if channel.kind == ChannelKind::Category {
                 categories.push(channel);
+            } else if channel.kind == ChannelKind::Thread {
+                // Added to the rows of their channels.
             } else if channel_permissions(guild, me.id, channel).contains(Permissions::VIEW_CHANNEL)
             {
                 channels.push(channel);
@@ -156,11 +168,10 @@ impl State {
                 .parent
                 .filter(|parent| categories.iter().any(|it| it.id == *parent))
         };
-        let mut rows: Vec<_> = channels
-            .iter()
-            .filter(|channel| known(channel).is_none())
-            .map(|channel| ChannelRow::Channel(channel))
-            .collect();
+        let mut rows = Vec::new();
+        for channel in channels.iter().filter(|it| known(it).is_none()) {
+            self.add_rows(&mut rows, channel);
+        }
         for category in &categories {
             let mut children = channels
                 .iter()
@@ -168,15 +179,58 @@ impl State {
                 .peekable();
             if children.peek().is_some() {
                 rows.push(ChannelRow::Category(category));
-                rows.extend(children.map(|channel| ChannelRow::Channel(channel)));
+                for channel in children {
+                    self.add_rows(&mut rows, channel);
+                }
             }
         }
         rows
     }
 
-    /// New messages came to the channel since it was open.
+    fn add_rows<'a>(&'a self, rows: &mut Vec<ChannelRow<'a>>, channel: &'a Channel) {
+        rows.push(ChannelRow::Channel(channel));
+        if !channel.kind.has_threads() {
+            return;
+        }
+        // A forum has a list of its posts already.
+        let is_forum = channel.kind == ChannelKind::Forum;
+        for (index, thread) in self.threads(channel).into_iter().enumerate() {
+            if self.open == Some(thread.id)
+                || !is_forum
+                    && (index < LISTED_THREADS && !thread.is_archived()
+                        || self.is_unread(thread.id))
+            {
+                rows.push(ChannelRow::Thread(thread));
+            }
+        }
+    }
+
+    /// The loaded threads of a channel: the active ones first, then by the last
+    /// message.
+    pub fn threads(&self, channel: &Channel) -> Vec<&Channel> {
+        let Some(guild) = self.guild(channel.guild) else {
+            return Vec::new();
+        };
+        let mut threads: Vec<_> = guild
+            .channels
+            .iter()
+            .filter(|it| it.kind == ChannelKind::Thread && it.parent == Some(channel.id))
+            .collect();
+        threads.sort_by_key(|it| (it.is_archived(), Reverse(it.last_activity())));
+        threads
+    }
+
+    /// New messages came to the channel since it was open. A forum has them in
+    /// its posts.
     pub fn is_unread(&self, channel: ChannelId) -> bool {
         self.unread.contains(&channel)
+            || self
+                .channel(channel)
+                .filter(|channel| channel.kind == ChannelKind::Forum)
+                .is_some_and(|channel| {
+                    let posts = self.threads(channel);
+                    posts.iter().any(|it| self.unread.contains(&it.id))
+                })
     }
 
     pub fn is_guild_unread(&self, guild: &Guild) -> bool {
@@ -222,8 +276,17 @@ impl State {
                 self.timelines.values_mut().for_each(Timeline::mark_stale);
                 Change::Session
             }
-            Event::GuildAvailable(guild) => {
-                self.guilds.retain(|it| it.id != guild.id);
+            Event::GuildAvailable(mut guild) => {
+                if let Some(index) = self.guilds.iter().position(|it| it.id == guild.id) {
+                    // Discord sends only the active threads.
+                    let old = self.guilds.remove(index).channels;
+                    let is_new = |id| guild.channels.iter().all(|it| it.id != id);
+                    let archived: Vec<_> = old
+                        .into_iter()
+                        .filter(|it| it.is_archived() && is_new(it.id))
+                        .collect();
+                    guild.channels.extend(archived);
+                }
                 self.guilds.push(*guild);
                 self.sort_guilds();
                 Change::Structure
@@ -268,14 +331,39 @@ impl State {
                 guild.channels.retain(|it| it.id != channel.id);
                 guild.channels.push(channel);
             }),
+            Event::ThreadsSynced {
+                guild,
+                parents,
+                threads,
+            } => self.change_guild(guild, |guild| {
+                guild.channels.retain(|it| {
+                    let is_synced = it.kind == ChannelKind::Thread
+                        && (parents.is_empty()
+                            || it.parent.is_some_and(|it| parents.contains(&it)));
+                    !is_synced || it.is_archived() && threads.iter().all(|new| new.id != it.id)
+                });
+                guild.channels.extend(threads);
+            }),
             Event::ChannelRemoved { guild, channel } => {
-                self.forget_channel(channel);
-                self.change_guild(guild, |guild| {
-                    guild.channels.retain(|it| it.id != channel);
-                })
+                let is_gone = |it: &Channel| {
+                    it.id == channel || it.kind == ChannelKind::Thread && it.parent == Some(channel)
+                };
+                let gone: Vec<_> = self
+                    .guild(guild)
+                    .map(|guild| &guild.channels)
+                    .into_iter()
+                    .flatten()
+                    .filter(|it| is_gone(it))
+                    .map(|it| it.id)
+                    .collect();
+                for channel in gone {
+                    self.forget_channel(channel);
+                }
+                self.change_guild(guild, |guild| guild.channels.retain(|it| !is_gone(it)))
             }
             Event::MessageCreated(message) => {
                 let channel = message.channel;
+                self.count_in_thread(&message);
                 let me = self.me.as_ref().map(|me| me.id);
                 let is_mine = me == Some(message.author.id);
                 let is_open = self.open == Some(channel);
@@ -345,6 +433,22 @@ impl State {
         }
     }
 
+    /// Discord does not report this in another way.
+    fn count_in_thread(&mut self, message: &Message) {
+        let thread = self
+            .guilds
+            .iter_mut()
+            .flat_map(|guild| &mut guild.channels)
+            .find(|channel| channel.id == message.channel)
+            .and_then(|channel| channel.thread.as_mut());
+        if let Some(thread) = thread
+            && thread.last_message < Some(message.id)
+        {
+            thread.last_message = Some(message.id);
+            thread.message_count += 1;
+        }
+    }
+
     fn change_rows(
         &mut self,
         channel: ChannelId,
@@ -387,7 +491,7 @@ mod tests {
     use freephoenix_model::{Emoji, Overwrite, OverwriteTarget};
 
     use super::*;
-    use crate::fixtures::{ME, channel, channel_id, guild, message, user};
+    use crate::fixtures::{ME, channel, channel_id, guild, message, thread, user};
 
     fn state(guild: Guild) -> State {
         State::restore(user(ME), vec![guild])
@@ -415,6 +519,71 @@ mod tests {
             user_name: "me".to_owned(),
         }];
         assert!(state.mentions_me(&message));
+    }
+
+    #[test]
+    fn threads_are_listed_under_their_channels() {
+        let mut guild = guild(1);
+        let id = guild.id;
+        let mut archived = thread(1, 30, 10);
+        if let Some(thread) = &mut archived.thread {
+            thread.archived = true;
+        }
+        let forum = Channel {
+            kind: ChannelKind::Forum,
+            position: 1,
+            ..channel(1, 20)
+        };
+        guild.channels = vec![channel(1, 10), forum.clone(), archived];
+        guild.channels.extend((11..=17).map(|id| thread(1, id, 10)));
+        guild.channels.push(thread(1, 21, 20));
+        let mut state = state(guild.clone());
+        let rows = |state: &State| {
+            let rows = state.channel_rows(id).into_iter();
+            rows.map(|row| match row {
+                ChannelRow::Category(it) | ChannelRow::Channel(it) | ChannelRow::Thread(it) => {
+                    it.id.get()
+                }
+            })
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&state), [10, 17, 16, 15, 14, 13, 20]);
+
+        state.apply(created(11, 1_000));
+        state.apply(created(21, 1_001));
+        assert_eq!(
+            rows(&state),
+            [10, 11, 17, 16, 15, 14, 20],
+            "the newest first"
+        );
+        assert!(state.is_unread(forum.id));
+        let first = state.threads(&forum)[0].thread.clone().unwrap();
+        assert_eq!(first.message_count, 1);
+
+        // A new connection tells only about active threads.
+        guild.channels.retain(|it| !it.is_archived());
+        state.apply(Event::GuildAvailable(Box::new(guild)));
+        assert!(state.channel(channel_id(30)).is_some());
+        state.apply(Event::ThreadsSynced {
+            guild: id,
+            parents: vec![channel_id(10)],
+            threads: vec![thread(1, 12, 10)],
+        });
+        assert_eq!(rows(&state), [10, 12, 20]);
+        assert!(
+            state.channel(channel_id(21)).is_some(),
+            "of another channel"
+        );
+
+        state.open(Some(channel_id(21)));
+        assert_eq!(rows(&state), [10, 12, 20, 21]);
+        state.open(Some(channel_id(12)));
+        state.apply(Event::ChannelRemoved {
+            guild: id,
+            channel: channel_id(10),
+        });
+        assert!(state.channel(channel_id(12)).is_none());
+        assert_eq!((state.open_channel(), rows(&state)), (None, vec![20]));
     }
 
     #[test]
@@ -513,7 +682,9 @@ mod tests {
             .channel_rows(id)
             .into_iter()
             .map(|row| match row {
-                ChannelRow::Category(it) | ChannelRow::Channel(it) => it.id.get(),
+                ChannelRow::Category(it) | ChannelRow::Channel(it) | ChannelRow::Thread(it) => {
+                    it.id.get()
+                }
             })
             .collect();
         assert_eq!(rows, [14, 17, 21, 15, 20, 13, 12, 11]);

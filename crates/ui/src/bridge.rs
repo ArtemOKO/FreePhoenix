@@ -3,7 +3,10 @@ use std::sync::Arc;
 use async_channel::{Receiver, Sender};
 use freephoenix_auth::SecretToken;
 use freephoenix_media::Bitmap;
-use freephoenix_model::{ChannelId, Emoji, Event, Guild, Message, MessageId, Upload, User};
+use freephoenix_model::{
+    Channel, ChannelId, Emoji, Event, Guild, GuildId, Member, Message, MessageId, ThreadStart,
+    Upload, User,
+};
 use freephoenix_store::PendingId;
 
 /// What the interface asks for. Sending never blocks.
@@ -47,6 +50,21 @@ pub enum Command {
     },
     /// The user is writing.
     Typing(ChannelId),
+    /// Archived ones, answered with [`Update::Threads`].
+    LoadThreads {
+        channel: ChannelId,
+        before_ms: Option<i64>,
+    },
+    CreateThread {
+        channel: ChannelId,
+        name: String,
+        start: ThreadStart,
+    },
+    /// People to mention, answered with [`Update::Members`].
+    FindMembers {
+        guild: GuildId,
+        name: String,
+    },
     /// Answered with [`Update::Picture`].
     LoadPicture(PictureId),
 }
@@ -106,6 +124,22 @@ pub enum Update {
         message: MessageId,
         result: Result<(), String>,
     },
+    Threads {
+        channel: ChannelId,
+        result: Result<ThreadPage, String>,
+    },
+    /// The thread itself comes as an event before it.
+    ThreadCreated {
+        /// Where it was created.
+        channel: ChannelId,
+        result: Result<ChannelId, String>,
+    },
+    Members {
+        guild: GuildId,
+        /// What was searched for.
+        name: String,
+        members: Vec<Member>,
+    },
     Picture {
         id: PictureId,
         result: Result<Bitmap, PictureError>,
@@ -117,6 +151,12 @@ pub struct Page {
     pub messages: Vec<Message>,
     /// There are older messages than these.
     pub has_older: bool,
+}
+
+#[derive(Debug)]
+pub struct ThreadPage {
+    pub threads: Vec<Channel>,
+    pub has_more: bool,
 }
 
 /// The interface's end of the connection to the rest of the program.

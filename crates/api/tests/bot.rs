@@ -10,7 +10,8 @@ use freephoenix_api::{
     mock::{self, MockDiscord},
 };
 use freephoenix_model::{
-    ChannelId, Connection, Emoji, EmojiId, Event, Guild, Message, MessageId, Reaction,
+    ChannelId, ChannelKind, Connection, Emoji, EmojiId, Event, Guild, Message, MessageId, Reaction,
+    ThreadStart,
 };
 use serde_json::json;
 use tokio::time::timeout;
@@ -489,4 +490,89 @@ async fn keeps_stickers_and_usable_emoji() {
         (stickers[1].name.as_str(), &stickers[1].picture),
         ("Dance", &None)
     );
+}
+
+#[tokio::test]
+async fn opens_threads_and_finds_people() {
+    const FORUM: u64 = 12;
+    let server = MockDiscord::start().await.unwrap();
+    let mut guild = mock::guild(
+        GUILD,
+        "Threads",
+        vec![
+            mock::channel(CHANNEL, 0, "a", 0, None),
+            mock::channel(FORUM, 15, "forum", 1, None),
+        ],
+    );
+    guild["threads"] = json!([mock::thread(20, CHANNEL, "old")]);
+    server.add_guild(guild);
+    let mut session = connect(&server).await;
+    let guild = wait_for_guild(&mut session).await;
+    assert_eq!(guild.channels[1].kind, ChannelKind::Forum);
+    let old = &guild.channels[2];
+    assert_eq!(
+        (old.kind, old.parent),
+        (ChannelKind::Thread, Some(channel()))
+    );
+    assert!(old.thread.is_some());
+
+    // A thread from a message has the identifier of the message.
+    let anna = mock::person(2, "anna", "Anna");
+    server.post(CHANNEL, &anna, "let us discuss it");
+    let message = wait_for_message(&mut session).await.id;
+    let start = ThreadStart::Message(message);
+    let request = session
+        .rest
+        .create_thread(channel(), "talk".to_owned(), start);
+    let thread = request.await.unwrap();
+    assert_eq!(
+        (thread.id.get(), thread.name.as_str()),
+        (message.get(), "talk")
+    );
+    let seen = wait_for(&mut session, |update| match update {
+        Update::Event(Event::ChannelChanged(channel)) => Some(channel),
+        _ => None,
+    })
+    .await;
+    assert_eq!(seen, thread);
+
+    let forum = ChannelId::new(FORUM).unwrap();
+    let start = ThreadStart::Post("the text".to_owned());
+    let request = session.rest.create_thread(forum, "post".to_owned(), start);
+    let post = request.await.unwrap();
+    assert_eq!(post.parent, Some(forum));
+    let text = wait_for_message(&mut session).await;
+    assert_eq!((text.channel, text.content.as_str()), (post.id, "the text"));
+
+    for index in (1..=60_u64).rev() {
+        server.add_archived_thread(mock::thread(index << 32, FORUM, &index.to_string()));
+    }
+    let first = session.rest.archived_threads(forum, None).await.unwrap();
+    assert_eq!((first.threads.len(), first.has_more), (50, true));
+    let last = first.threads[49].thread.as_ref().unwrap();
+    assert!(last.archived);
+    let request = session
+        .rest
+        .archived_threads(forum, Some(last.archived_at_ms));
+    let rest = request.await.unwrap();
+    assert_eq!(
+        (rest.threads[0].name.as_str(), rest.has_more),
+        ("10", false)
+    );
+
+    server.add_member(&anna, Some("Аня"));
+    let request = session.rest.find_members(guild.id, "ан".to_owned());
+    let found = request.await.unwrap();
+    assert_eq!(found[0].display_name(), "Аня");
+
+    server.dispatch(
+        "THREAD_DELETE",
+        json!({ "id": "20", "guild_id": "1", "parent_id": CHANNEL.to_string(), "type": 11 }),
+    );
+    let gone = wait_for(&mut session, |update| match update {
+        Update::Event(Event::ChannelRemoved { channel, .. }) => Some(channel),
+        _ => None,
+    })
+    .await;
+    assert_eq!(gone.get(), 20);
 }

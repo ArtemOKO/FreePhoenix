@@ -2,19 +2,21 @@
 
 // No `gpui_kit::*`: its `test` would shadow the standard `#[test]` that the
 // GPUI macro expands to.
+use std::time::Duration;
+
 use async_channel::{Receiver, Sender};
 use freephoenix_media::Bitmap;
 use freephoenix_model::{
     Attachment, Channel, ChannelId, ChannelKind, Connection, Embed, EmbedField, Emoji, Event,
-    Guild, GuildId, Message, MessageId, MessageKind, Permissions, Picture, PictureKind, Role, User,
-    UserId,
+    Guild, GuildId, Member, Message, MessageId, MessageKind, Permissions, Picture, PictureKind,
+    Role, Thread, ThreadStart, User, UserId,
 };
 use gpui_kit::{
     AppContext as _, ClipboardItem, Image, ImageFormat, Modifiers, TestAppContext,
     VisualTestContext, base::Root, point, px,
 };
 
-use crate::{Bridge, Command, Page, PictureError, Shell, Update};
+use crate::{Bridge, Command, Page, PictureError, Shell, ThreadPage, Update};
 
 struct Core {
     updates: Sender<Update>,
@@ -81,6 +83,7 @@ fn guild(id: u64, channels: &[u64]) -> Guild {
             id: id.everyone_role(),
             name: "@everyone".to_owned(),
             permissions: Permissions::ALL,
+            mentionable: false,
         }],
         channels: channels
             .iter()
@@ -93,6 +96,7 @@ fn guild(id: u64, channels: &[u64]) -> Guild {
                 position: 0,
                 parent: None,
                 overwrites: Vec::new(),
+                thread: None,
             })
             .collect(),
         my_roles: Vec::new(),
@@ -115,6 +119,7 @@ fn message(id: u64, author: u64) -> Message {
         reactions: Vec::new(),
         embeds: Vec::new(),
         reply_to: None,
+        thread: None,
         mentions: Vec::new(),
         mentioned_roles: Vec::new(),
         mentions_everyone: false,
@@ -274,6 +279,147 @@ fn edits_the_last_own_message(cx: &mut TestAppContext) {
     cx.simulate_input("new");
     cx.simulate_keystrokes("enter");
     assert!(matches!(core.next(), Some(Command::Send { content, .. }) if content == "new"));
+}
+
+#[gpui_kit::test]
+fn mentions_are_chosen_from_a_list(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    open_channel(&core, cx);
+    cx.simulate_input("hi @us");
+    assert!(cx.debug_bounds("mention-1").is_some());
+    // The newest author is the account itself.
+    cx.simulate_keystrokes("down enter");
+    assert!(core.next().is_none(), "Enter only chose a name");
+    cx.simulate_input("#ch");
+    cx.simulate_keystrokes("tab enter");
+    assert!(
+        matches!(core.next(), Some(Command::Send { content, .. }) if content == "hi <@2> <#10>")
+    );
+
+    // Others are found by the server, after a pause.
+    cx.simulate_input("@Об");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let Some(Command::FindMembers { guild, name }) = core.next() else {
+        panic!("nobody was looked for");
+    };
+    assert_eq!(name, "об");
+    let members = vec![Member {
+        user: user(7),
+        nick: Some("Облако".to_owned()),
+    }];
+    core.send(
+        Update::Members {
+            guild,
+            name,
+            members,
+        },
+        cx,
+    );
+    let place = cx.debug_bounds("mention-0").unwrap().center();
+    cx.simulate_click(place, Modifiers::default());
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(core.next(), Some(Command::Send { content, .. }) if content == "<@7>"));
+
+    // Escape closes the list and leaves the text.
+    cx.simulate_input("@us");
+    cx.simulate_keystrokes("escape enter");
+    assert!(matches!(core.next(), Some(Command::Send { content, .. }) if content == "@us"));
+}
+
+fn thread(id: u64, parent: u64) -> Channel {
+    let mut thread = guild(1, &[id]).channels.remove(0);
+    thread.kind = ChannelKind::Thread;
+    thread.parent = ChannelId::new(parent);
+    thread.thread = Some(Thread {
+        archived: false,
+        archived_at_ms: 0,
+        locked: false,
+        message_count: 2,
+        last_message: None,
+    });
+    thread
+}
+
+#[gpui_kit::test]
+fn a_message_begins_a_thread(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    let channel = open_channel(&core, cx);
+    cx.simulate_input("draft");
+    // After "Reply" and "React".
+    let buttons = cx.debug_bounds("actions-51").unwrap();
+    cx.simulate_mouse_move(buttons.center(), None, Modifiers::default());
+    cx.simulate_click(buttons.center(), Modifiers::default());
+    cx.simulate_input("talk");
+    cx.simulate_keystrokes("enter");
+    let Some(Command::CreateThread { name, start, .. }) = core.next() else {
+        panic!("no thread was created");
+    };
+    assert_eq!(name, "talk", "the suggested name was selected");
+    assert_eq!(start, ThreadStart::Message(MessageId::new(51).unwrap()));
+
+    let thread = thread(51, 10);
+    let id = thread.id;
+    core.send(Update::Event(Event::ChannelChanged(thread)), cx);
+    let result = Ok(id);
+    core.send(Update::ThreadCreated { channel, result }, cx);
+    assert!(matches!(core.next(), Some(Command::LoadNewest(it)) if it == id));
+    cx.simulate_input("inside");
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(core.next(), Some(Command::Send { channel, .. }) if channel == id));
+}
+
+#[gpui_kit::test]
+fn a_forum_shows_posts_and_makes_new_ones(cx: &mut TestAppContext) {
+    let (core, cx) = open(cx);
+    let mut guild = guild(1, &[10]);
+    guild.channels[0].kind = ChannelKind::Forum;
+    guild.channels.push(thread(60, 10));
+    restore(&core, vec![guild], cx);
+    let channel = ChannelId::new(10).unwrap();
+    let Some(Command::LoadThreads { before_ms, .. }) = core.next() else {
+        panic!("archived posts were not requested");
+    };
+    assert_eq!(before_ms, None);
+    let archived = (100..150).rev().map(|id| {
+        let mut thread = thread(id, 10);
+        if let Some(thread) = &mut thread.thread {
+            thread.archived = true;
+        }
+        thread
+    });
+    let result = Ok(ThreadPage {
+        threads: archived.collect(),
+        has_more: true,
+    });
+    core.send(Update::Threads { channel, result }, cx);
+    assert!(cx.debug_bounds("thread-row-149").is_some());
+
+    cx.simulate_input("the text");
+    cx.simulate_keystrokes("enter");
+    assert!(
+        core.next().is_none(),
+        "the title is missing and gets the focus"
+    );
+    cx.simulate_input("the title");
+    cx.simulate_keystrokes("enter enter");
+    let Some(Command::CreateThread { name, start, .. }) = core.next() else {
+        panic!("no post was created");
+    };
+    assert_eq!(name, "the title");
+    assert_eq!(start, ThreadStart::Post("the text".to_owned()));
+    cx.simulate_keystrokes("enter");
+    assert!(core.next().is_none(), "already on its way");
+    let result = Err("offline".to_owned());
+    core.send(Update::ThreadCreated { channel, result }, cx);
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(core.next(), Some(Command::CreateThread { .. })));
+
+    let row = cx.debug_bounds("thread-row-60").unwrap();
+    assert!(row.size.width > px(300.), "the whole line can be clicked");
+    let row = row.center();
+    cx.simulate_click(row, Modifiers::default());
+    assert!(matches!(core.next(), Some(Command::LoadNewest(it)) if it.get() == 60));
 }
 
 #[gpui_kit::test]

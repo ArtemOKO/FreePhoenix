@@ -15,7 +15,9 @@ pub mod mock;
 
 use std::sync::Arc;
 
-use freephoenix_model::{ChannelId, Emoji, Event, Message, MessageId, User};
+use freephoenix_model::{
+    Channel, ChannelId, Emoji, Event, GuildId, Member, Message, MessageId, ThreadStart, User,
+};
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
@@ -68,6 +70,34 @@ pub trait Rest: Send + Sync {
 
     /// Others see for ten seconds that the account is writing.
     fn start_typing(&self, channel: ChannelId) -> BoxFuture<'_, Result<(), ApiError>>;
+
+    /// Creates a public thread, or a post in a forum.
+    fn create_thread(
+        &self,
+        channel: ChannelId,
+        name: String,
+        start: ThreadStart,
+    ) -> BoxFuture<'_, Result<Channel, ApiError>>;
+
+    /// Public threads that were archived before this time, the newest first.
+    fn archived_threads(
+        &self,
+        channel: ChannelId,
+        before_ms: Option<i64>,
+    ) -> BoxFuture<'_, Result<ThreadPage, ApiError>>;
+
+    /// People whose names begin with this text.
+    fn find_members(
+        &self,
+        guild: GuildId,
+        name: String,
+    ) -> BoxFuture<'_, Result<Vec<Member>, ApiError>>;
+}
+
+#[derive(Debug)]
+pub struct ThreadPage {
+    pub threads: Vec<Channel>,
+    pub has_more: bool,
 }
 
 /// Must have a text or a file.

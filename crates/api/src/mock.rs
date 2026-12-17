@@ -64,6 +64,9 @@ struct MockState {
     refuse_resume: bool,
     fail_sending: bool,
     offline: bool,
+    /// The newest first. They are not sent with the server.
+    archived_threads: Vec<Value>,
+    members: Vec<Value>,
     /// By address, without `https://` and what follows a question mark.
     files: HashMap<String, Vec<u8>>,
 }
@@ -94,6 +97,16 @@ impl MockDiscord {
                 put(add_reaction).delete(remove_reaction),
             )
             .route("/api/v10/channels/{channel}/typing", post(start_typing))
+            .route("/api/v10/channels/{channel}/threads", post(create_post))
+            .route(
+                "/api/v10/channels/{channel}/messages/{message}/threads",
+                post(create_thread),
+            )
+            .route(
+                "/api/v10/channels/{channel}/threads/archived/public",
+                get(archived_threads),
+            )
+            .route("/api/v10/guilds/{guild}/members/search", get(find_members))
             .route("/files/{*address}", get(file))
             .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
             .with_state((shared.clone(), address.clone()));
@@ -164,6 +177,24 @@ impl MockDiscord {
         id
     }
 
+    /// Somebody on all servers, found by name. `nick` can be missing.
+    pub fn add_member(&self, person: &Value, nick: Option<&str>) {
+        let mut member = member(person);
+        member["nick"] = json!(nick);
+        self.shared.state().members.push(member);
+    }
+
+    /// Opens a thread on the first server. See [`thread`].
+    pub fn add_thread(&self, thread: &Value) {
+        self.shared.add_thread(thread);
+    }
+
+    /// A thread that clients have to ask for.
+    pub fn add_archived_thread(&self, mut thread: Value) {
+        thread["thread_metadata"]["archived"] = json!(true);
+        self.shared.state().archived_threads.push(thread);
+    }
+
     /// Another person reacts. `emoji` is Discord's JSON, see [`emoji`].
     pub fn react(&self, channel: u64, message: u64, user: u64, emoji: &Value, add: bool) {
         self.shared.react(channel, message, user, emoji, add);
@@ -176,10 +207,7 @@ impl MockDiscord {
             json!({
                 "channel_id": channel.to_string(), "guild_id": "1",
                 "user_id": person["id"], "timestamp": 1_767_225_600,
-                "member": {
-                    "user": person, "roles": [], "joined_at": null,
-                    "deaf": false, "mute": false, "flags": 0,
-                },
+                "member": member(person),
             }),
         );
     }
@@ -278,6 +306,18 @@ impl Shared {
 }
 
 impl Shared {
+    fn add_thread(&self, thread: &Value) {
+        if let Some(guild) = self.state().guilds.first_mut() {
+            if !guild["threads"].is_array() {
+                guild["threads"] = json!([]);
+            }
+            if let Some(threads) = guild["threads"].as_array_mut() {
+                threads.push(thread.clone());
+            }
+        }
+        self.dispatch("THREAD_CREATE", thread.clone());
+    }
+
     fn react(&self, channel: u64, message: u64, user: u64, emoji: &Value, add: bool) -> bool {
         {
             let mut state = self.state();
@@ -465,6 +505,100 @@ fn change_reaction(
 async fn start_typing(State((shared, _)): AppState, Path(channel): Path<u64>) -> Response {
     shared.state().log.push(format!("POST typing {channel}"));
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// A post in a forum.
+async fn create_post(
+    State((shared, _)): AppState,
+    Path(channel): Path<u64>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let log = format!("POST post {channel} {}", body["name"]);
+    shared.state().log.push(log);
+    if !authorized(&headers) {
+        return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+    }
+    if shared.state().fail_sending {
+        return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
+    }
+    let text = body["message"]["content"].as_str().unwrap_or_default();
+    let mut message = shared.new_message(channel, &bot(), text);
+    // Both have the same identifier at Discord.
+    let id = number(&message["id"]);
+    message["channel_id"] = json!(id.to_string());
+    let name = body["name"].as_str().unwrap_or_default();
+    let mut thread = thread(id, channel, name);
+    shared.add_thread(&thread);
+    shared.store_message(id, message.clone());
+    thread["message"] = message;
+    Json(thread).into_response()
+}
+
+async fn create_thread(
+    State((shared, _)): AppState,
+    Path((channel, message)): Path<(u64, u64)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let log = format!("POST thread {message} {}", body["name"]);
+    shared.state().log.push(log);
+    if shared.state().fail_sending {
+        return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
+    }
+    let thread = thread(message, channel, body["name"].as_str().unwrap_or_default());
+    shared.add_thread(&thread);
+    Json(thread).into_response()
+}
+
+fn limit(query: &HashMap<String, String>) -> usize {
+    query
+        .get("limit")
+        .and_then(|it| it.parse().ok())
+        .unwrap_or(50)
+}
+
+async fn archived_threads(
+    State((shared, _)): AppState,
+    Path(channel): Path<u64>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let all = shared.state().archived_threads.clone();
+    let before = query.get("before").map(String::as_str);
+    // The times have one format, so their order is the one of the letters.
+    let is_wanted = |thread: &&Value| {
+        let time = thread["thread_metadata"]["archive_timestamp"].as_str();
+        number(&thread["parent_id"]) == channel && before.is_none_or(|it| time < Some(it))
+    };
+    let threads: Vec<_> = all.iter().filter(is_wanted).collect();
+    let page = &threads[..threads.len().min(limit(&query))];
+    Json(json!({
+        "threads": page, "members": [], "has_more": page.len() < threads.len(),
+    }))
+    .into_response()
+}
+
+async fn find_members(
+    State((shared, _)): AppState,
+    Path(guild): Path<u64>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let text = query.get("query").map(|it| it.to_lowercase());
+    let text = text.unwrap_or_default();
+    let mut state = shared.state();
+    state.log.push(format!("GET members {guild} {text}"));
+    let is_found = |member: &&Value| {
+        [&member["nick"], &member["user"]["username"]]
+            .iter()
+            .filter_map(|name| name.as_str())
+            .any(|name| name.to_lowercase().starts_with(&text))
+    };
+    let found: Vec<_> = state
+        .members
+        .iter()
+        .filter(is_found)
+        .take(limit(&query))
+        .collect();
+    Json(found).into_response()
 }
 
 /// The message itself and the files with their names.
@@ -868,10 +1002,30 @@ pub fn channel(id: u64, kind: u8, name: &str, position: i32, parent: Option<u64>
     })
 }
 
+/// A public thread for [`MockDiscord::add_thread`]. Its identifier says when it
+/// was archived, too.
+pub fn thread(id: u64, parent: u64, name: &str) -> Value {
+    let mut thread = channel(id, 11, name, 0, Some(parent));
+    thread["guild_id"] = json!("1");
+    thread["message_count"] = json!(0);
+    thread["thread_metadata"] = json!({
+        "archived": false, "locked": false, "auto_archive_duration": 1440,
+        "archive_timestamp": timestamp((id >> 22) + 1_420_070_400_000),
+    });
+    thread
+}
+
+fn member(person: &Value) -> Value {
+    json!({
+        "user": person, "roles": [], "joined_at": null,
+        "deaf": false, "mute": false, "flags": 0,
+    })
+}
+
 /// A server where everyone may read and write and the bot has no extra roles.
 pub fn guild(id: u64, name: &str, channels: Vec<Value>) -> Value {
-    // View channels, send messages, read history.
-    let permissions = (1_u64 << 10) | (1 << 11) | (1 << 16);
+    // View channels, send messages, read history, create and answer threads.
+    let permissions = (1_u64 << 10) | (1 << 11) | (1 << 16) | (1 << 35) | (1 << 38);
     json!({
         "id": id.to_string(),
         "name": name,

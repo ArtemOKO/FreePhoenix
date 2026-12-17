@@ -1,5 +1,7 @@
 mod attached;
+mod mentions;
 mod reactions;
+mod threads;
 mod uploads;
 
 use std::{
@@ -10,15 +12,18 @@ use std::{
 };
 
 use freephoenix_model::{
-    ChannelId, Connection, Emoji, Event, Guild, GuildId, Message, MessageId, MessageKind,
-    Permissions, Picture, Reply, ReplyPreview, Upload, User,
+    ChannelId, ChannelKind, Connection, Emoji, Event, Guild, GuildId, Member, Message, MessageId,
+    MessageKind, Permissions, Picture, Reply, ReplyPreview, Upload, User, UserId,
 };
 use freephoenix_store::{Change, Pending, PendingId, Row, Splice, State, Timeline};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, IconName, Sizable, WindowExt,
         button::{Button, ButtonVariants},
-        input::{Escape, InputEvent, MoveUp, Textarea, TextareaState},
+        input::{
+            Escape, IndentInline, InputContent, InputEvent, InputState, MoveDown, MoveUp, Textarea,
+            TextareaState,
+        },
         menu::{ContextMenuExt, PopupMenuItem},
         message_scroller::{MessageScroller, MessageScrollerState},
     },
@@ -27,7 +32,12 @@ use gpui_kit::{
 };
 use jiff::{ZonedDateTime, tz::TimeZone};
 
-use self::reactions::{EmojiUse, Picking, Typist};
+pub use self::threads::{symbol, unread_mark};
+use self::{
+    mentions::Choosing,
+    reactions::{EmojiUse, Picking, Typist},
+    threads::{Archives, Creation},
+};
 use crate::{
     Bridge, Command, Page,
     emoji_picker::render_emoji,
@@ -55,7 +65,10 @@ pub struct Feed {
     list: Entity<MessageScrollerState>,
     composer: Entity<TextareaState>,
     /// Texts that were typed but not sent, by channel.
-    drafts: HashMap<ChannelId, SharedString>,
+    drafts: HashMap<ChannelId, InputContent>,
+    /// The title of a new post in a forum.
+    title: Entity<InputState>,
+    draft_titles: HashMap<ChannelId, SharedString>,
     /// Files for the next message.
     files: Vec<Upload>,
     draft_files: HashMap<ChannelId, Vec<Upload>>,
@@ -71,12 +84,23 @@ pub struct Feed {
     older_failed: bool,
     /// The list of emoji, while it is open.
     picking: Option<Picking>,
+    /// People, roles or channels to choose from, while one is being written.
+    choosing: Option<Choosing>,
+    /// People that the server was asked for.
+    members: HashMap<GuildId, Vec<Member>>,
+    searched: HashSet<(GuildId, String)>,
+    /// The ones that the user mentioned, with the names for the field.
+    people: HashMap<UserId, String>,
+    /// The threads of the channel are shown instead of its messages.
+    browsing: bool,
+    archives: Archives,
+    creation: Creation,
     typists: Vec<Typist>,
     typing_reports: u64,
     /// When the others were last told that the user is writing, and where.
     typing_told: Option<(ChannelId, Instant)>,
     zone: TimeZone,
-    _events: Subscription,
+    _events: [Subscription; 3],
 }
 
 /// What the text in the field will become.
@@ -84,6 +108,8 @@ pub struct Feed {
 enum Writing {
     New,
     Reply(Reply),
+    /// The name of a new thread that begins with a message.
+    Thread(MessageId),
     /// A new text for an old message. The text in the field stays until
     /// Discord accepts it.
     Edit {
@@ -131,12 +157,24 @@ impl Feed {
         let events = cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
             match event {
                 // Shift+Enter starts a new line.
-                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                InputEvent::PressEnter { shift: false, .. } => {
+                    if !this.choose(window, cx) {
+                        this.send(window, cx);
+                    }
+                }
                 InputEvent::Change => {
                     this.report_typing(cx);
+                    this.look_for_mention(cx);
                     cx.notify();
                 }
                 _ => {}
+            }
+        });
+        let cursor = cx.observe(&composer, |this, _, cx| this.cursor_moved(cx));
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title of a new post"));
+        let title_events = cx.subscribe_in(&title, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.focus(window, cx);
             }
         });
         Self {
@@ -150,6 +188,8 @@ impl Feed {
             }),
             composer,
             drafts: HashMap::new(),
+            title,
+            draft_titles: HashMap::new(),
             files: Vec::new(),
             draft_files: HashMap::new(),
             files_note: None,
@@ -160,11 +200,18 @@ impl Feed {
             load_error: None,
             older_failed: false,
             picking: None,
+            choosing: None,
+            members: HashMap::new(),
+            searched: HashSet::new(),
+            people: HashMap::new(),
+            browsing: false,
+            archives: HashMap::new(),
+            creation: Creation::Idle,
             typists: Vec::new(),
             typing_reports: 0,
             typing_told: None,
             zone: TimeZone::system(),
-            _events: events,
+            _events: [events, cursor, title_events],
         }
     }
 
@@ -197,12 +244,19 @@ impl Feed {
             self.keep_draft(old, cx);
             self.draft_files
                 .insert(old, std::mem::take(&mut self.files));
+            let title = self.title.read(cx).value();
+            if self.in_forum() && !title.is_empty() {
+                self.draft_titles.insert(old, title);
+            }
         }
         self.files = channel
             .and_then(|channel| self.draft_files.remove(&channel))
             .unwrap_or_default();
         self.files_note = None;
         self.picking = None;
+        self.choosing = None;
+        self.browsing = false;
+        self.creation = Creation::Idle;
         self.writing = Writing::New;
         self.pictures.retry_failed();
         self.state.open(channel);
@@ -211,16 +265,23 @@ impl Feed {
 
         if let Some(channel) = channel {
             let placeholder = match self.state.channel(channel) {
-                Some(channel) => format!("Message #{}", channel.name),
+                Some(channel) => match channel.kind {
+                    ChannelKind::Forum => "Text of a new post".to_owned(),
+                    ChannelKind::Thread => format!("Message {}", channel.name),
+                    _ => format!("Message #{}", channel.name),
+                },
                 None => String::new(),
             };
             self.composer.update(cx, |composer, cx| {
                 composer.set_placeholder(placeholder, window, cx);
             });
+            let title = self.draft_titles.remove(&channel).unwrap_or_default();
+            self.set_title(&title, window, cx);
             self.restore_draft(window, cx);
         }
         self.reset_list(cx);
         self.load_newest(cx);
+        self.start_loading_threads(cx);
         cx.emit(StructureChanged);
         cx.notify();
     }
@@ -228,8 +289,8 @@ impl Feed {
     /// Puts the text aside. While a message is being edited its draft is
     /// already there.
     fn keep_draft(&mut self, channel: ChannelId, cx: &App) {
-        if !matches!(self.writing, Writing::Edit { .. }) {
-            let draft = self.composer.read(cx).value();
+        if !matches!(self.writing, Writing::Edit { .. } | Writing::Thread(_)) {
+            let draft = self.composer.read(cx).content();
             self.drafts.insert(channel, draft);
         }
     }
@@ -239,14 +300,20 @@ impl Feed {
             .state
             .open_channel()
             .and_then(|channel| self.drafts.remove(&channel))
-            .unwrap_or_default();
+            .unwrap_or_else(|| "".into());
         self.set_text(draft, window, cx);
     }
 
     /// Fills the field and puts the cursor after the text.
-    fn set_text(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_text(
+        &mut self,
+        text: impl Into<InputContent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.into();
         self.composer.update(cx, |composer, cx| {
-            let end = text.len();
+            let end = text.text().len();
             composer.set_value(text, window, cx);
             composer.set_selected_range(end..end, cx);
             composer.focus(window, cx);
@@ -274,7 +341,7 @@ impl Feed {
                 content: message.content.clone(),
             }),
         };
-        if matches!(self.writing, Writing::Edit { .. }) {
+        if matches!(self.writing, Writing::Edit { .. } | Writing::Thread(_)) {
             self.restore_draft(window, cx);
         }
         self.writing = Writing::Reply(reply);
@@ -287,14 +354,15 @@ impl Feed {
         let Some(message) = self.message(id).filter(|it| self.state.can_edit(it)) else {
             return;
         };
-        let (channel, text) = (message.channel, message.content.clone());
+        let text = self.with_names(&message.content, Some(message));
+        let channel = message.channel;
         self.keep_draft(channel, cx);
         self.writing = Writing::Edit {
             message: id,
             is_saving: false,
             error: None,
         };
-        self.set_text(text.into(), window, cx);
+        self.set_text(text, window, cx);
     }
 
     /// Back to a new message. Says whether there was something to cancel.
@@ -302,7 +370,7 @@ impl Feed {
         match std::mem::replace(&mut self.writing, Writing::New) {
             Writing::New => return false,
             Writing::Reply(_) => cx.notify(),
-            Writing::Edit { .. } => self.restore_draft(window, cx),
+            Writing::Edit { .. } | Writing::Thread(_) => self.restore_draft(window, cx),
         }
         true
     }
@@ -513,6 +581,7 @@ impl Feed {
         Names {
             state: &self.state,
             message,
+            people: &self.people,
             zone: &self.zone,
         }
     }
@@ -549,6 +618,7 @@ impl Feed {
 
     fn load_newest(&mut self, cx: &mut Context<Self>) {
         if let Some(channel) = self.state.open_channel()
+            && !self.in_forum()
             && self.state.timeline_mut(channel).start_loading_newest()
         {
             self.load_error = None;
@@ -621,6 +691,7 @@ impl Feed {
             }
             Change::Session => {
                 self.load_newest(cx);
+                self.start_loading_threads(cx);
                 cx.emit(StructureChanged);
                 cx.notify();
             }
@@ -632,6 +703,7 @@ impl Feed {
                 if came_online {
                     self.pictures.retry_failed();
                     self.load_newest(cx);
+                    self.start_loading_threads(cx);
                 }
                 cx.emit(StructureChanged);
                 cx.notify();
@@ -720,6 +792,14 @@ impl Feed {
         }
         if matches!(self.writing, Writing::Edit { .. }) {
             self.save_edit(content, window, cx);
+            return;
+        }
+        if let Writing::Thread(message) = self.writing {
+            self.create_thread(message, content, cx);
+            return;
+        }
+        if self.in_forum() {
+            self.create_post(content, window, cx);
             return;
         }
         if content.is_empty() && self.files.is_empty() {
@@ -871,15 +951,15 @@ impl Feed {
         });
 
         let body = match notice(message) {
-            Some(notice) => div()
-                .text_color(tokens.colors.text_muted)
-                .child(notice.to_owned()),
+            Some(notice) => div().text_color(tokens.colors.text_muted).child(notice),
             None => self.message_body(message, tokens, cx),
         };
         let body = body.when(message.edited, |body| {
             body.child(small_note("(edited)", tokens))
         });
-        let body = body.children(self.render_reactions(message, tokens, cx));
+        let body = body
+            .children(self.render_reactions(message, tokens, cx))
+            .children(self.render_thread_link(message, tokens, cx));
         let layout = message_layout(
             (!grouped).then(|| Header {
                 avatar: self.pictures.avatar(
@@ -910,7 +990,8 @@ impl Feed {
     ) -> impl IntoElement + use<> {
         let id = message.id;
         let can_reply = self.can_send() && message.kind == MessageKind::Regular;
-        let can_react = self.can_react();
+        let can_react = self.can_react() && message.kind != MessageKind::ThreadStarter;
+        let can_start_thread = self.can_start_thread(message);
         let can_edit = self.state.can_edit(message);
         let can_delete = self.state.can_delete(message);
         let button = |name: &'static str| Button::new(name).label(name).ghost().xsmall();
@@ -937,6 +1018,11 @@ impl Feed {
                         this.pick_emoji(EmojiUse::React(id), event.position(), window, cx)
                     },
                 )))
+            })
+            .when(can_start_thread, |buttons| {
+                buttons.child(button("Thread").on_click(
+                    cx.listener(move |this, _, window, cx| this.start_thread(id, window, cx)),
+                ))
             })
             .when(can_edit, |buttons| {
                 buttons.child(button("Edit").on_click(
@@ -972,13 +1058,17 @@ impl Feed {
                     row.hover(|row| row.bg(tokens.colors.surface))
                 }
             })
-            .when(can_reply || can_react || can_edit || can_delete, |row| {
-                row.child(buttons)
-            })
+            .when(
+                can_reply || can_react || can_start_thread || can_edit || can_delete,
+                |row| row.child(buttons),
+            )
             .context_menu(move |menu, _, _| {
                 let content = content.clone();
                 menu.when(can_reply, |menu| {
                     menu.item(item("Reply", Self::start_reply))
+                })
+                .when(can_start_thread, |menu| {
+                    menu.item(item("Create thread", Self::start_thread))
                 })
                 .when(can_edit, |menu| menu.item(item("Edit", Self::start_edit)))
                 .when(!content.is_empty(), |menu| {
@@ -1110,7 +1200,7 @@ impl Feed {
         message_layout(header, div().child(body), tokens)
     }
 
-    fn render_header(&self, tokens: &Tokens) -> Option<Div> {
+    fn render_header(&self, tokens: &Tokens, cx: &Context<Self>) -> Option<Div> {
         let channel = self.state.channel(self.state.open_channel()?)?;
         Some(
             div()
@@ -1122,20 +1212,16 @@ impl Feed {
                 .px(tokens.spacing.medium)
                 .border_b_1()
                 .border_color(tokens.colors.border)
+                .child(self.render_channel_name(channel, tokens, cx))
                 .child(
-                    div()
-                        .flex_none()
-                        .text_size(tokens.text.heading)
-                        .child(format!("# {}", channel.name)),
-                )
-                .children(channel.topic.as_ref().map(|topic| {
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(tokens.colors.text_muted)
-                        .child(topic.replace('\n', " "))
-                })),
+                        .children(channel.topic.as_ref().map(|topic| topic.replace('\n', " "))),
+                )
+                .children(self.render_browse_button(channel, cx)),
         )
     }
 
@@ -1162,7 +1248,10 @@ impl Feed {
         if !self.can_send() {
             return panel
                 .text_color(tokens.colors.text_muted)
-                .child("You have no permission to write in this channel.");
+                .child(match self.in_forum() {
+                    true => "You have no permission to create posts here.",
+                    false => "You have no permission to write in this channel.",
+                });
         }
         let this = cx.weak_entity();
         let length = self.composer.read(cx).value().trim().chars().count();
@@ -1173,19 +1262,31 @@ impl Feed {
                 is_saving: true,
                 ..
             }
-        );
+        ) || self.creation == Creation::Running;
         panel
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.cancel_writing(window, cx) {
+                if this.close_choices(cx) || this.cancel_writing(window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.edit_last(window, cx) {
+                if this.move_choice(false, cx) || this.edit_last(window, cx) {
                     cx.stop_propagation();
                 }
             }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.move_choice(true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.choose(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(self.render_choices(tokens, cx))
             .children(self.render_writing(tokens, cx))
+            .children(self.render_title(tokens))
             .children(self.render_uploads(tokens, cx))
             .child(
                 div()
@@ -1249,7 +1350,19 @@ impl Feed {
     /// Says what the text is for when it is not a new message.
     fn render_writing(&self, tokens: &Tokens, cx: &Context<Self>) -> Option<Div> {
         let (text, color) = match &self.writing {
+            Writing::New | Writing::Thread(_) if self.creation != Creation::Idle => {
+                match &self.creation {
+                    Creation::Failed(error) => {
+                        (format!("Not created: {error}."), tokens.colors.danger)
+                    }
+                    _ => ("Creating…".to_owned(), tokens.colors.text_muted),
+                }
+            }
             Writing::New => return None,
+            Writing::Thread(_) => {
+                let text = "The name of the new thread. Enter creates it, Escape cancels.";
+                (text.to_owned(), tokens.colors.text_muted)
+            }
             Writing::Reply(reply) => {
                 let name = reply.preview.as_ref().map(|it| it.author_name.as_str());
                 let text = format!("Replying to {}", name.unwrap_or("a message"));
@@ -1366,11 +1479,15 @@ impl Render for Feed {
                     this.attach_paths(dropped.paths().to_vec(), cx);
                 }))
             })
-            .children(self.render_header(&tokens))
-            .child(self.render_list(&tokens, cx))
-            .when(self.state.open_channel().is_some(), |feed| {
-                feed.child(self.render_composer(&tokens, cx))
+            .children(self.render_header(&tokens, cx))
+            .child(match self.shows_threads() {
+                true => self.render_threads(&tokens, cx),
+                false => self.render_list(&tokens, cx),
             })
+            .when(
+                self.state.open_channel().is_some() && !self.browsing,
+                |feed| feed.child(self.render_composer(&tokens, cx)),
+            )
             .children(self.render_picking(&tokens))
     }
 }
@@ -1432,13 +1549,16 @@ fn small_note(text: impl Into<SharedString>, tokens: &Tokens) -> Div {
         .child(text.into())
 }
 
-fn notice(message: &Message) -> Option<&'static str> {
-    match message.kind {
-        MessageKind::Regular => None,
-        MessageKind::Joined => Some("joined the server."),
-        MessageKind::Boosted => Some("boosted the server."),
-        MessageKind::Pinned => Some("pinned a message."),
-        MessageKind::ThreadCreated => Some("started a thread."),
-        MessageKind::OtherNotice => Some("This notice is not shown in this version."),
-    }
+fn notice(message: &Message) -> Option<SharedString> {
+    let text = match message.kind {
+        MessageKind::Regular | MessageKind::ThreadStarter => return None,
+        MessageKind::Joined => "joined the server.",
+        MessageKind::Boosted => "boosted the server.",
+        MessageKind::Pinned => "pinned a message.",
+        MessageKind::ThreadCreated(_) => {
+            return Some(format!("started a thread: {}", message.content).into());
+        }
+        MessageKind::OtherNotice => "This notice is not shown in this version.",
+    };
+    Some(text.into())
 }

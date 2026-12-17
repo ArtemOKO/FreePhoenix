@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Attachment, ChannelId, Embed, Emoji, MessageId, Reaction, RoleId, Sticker, User, UserId,
+    Attachment, Channel, ChannelId, Embed, Emoji, MessageId, Reaction, RoleId, Sticker, User,
+    UserId,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +25,8 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     pub embeds: Vec<Embed>,
     pub reply_to: Option<Reply>,
+    /// The thread that began with this message.
+    pub thread: Option<Box<Channel>>,
     /// The people that the text mentions, with their names.
     pub mentions: Vec<Mention>,
     pub mentioned_roles: Vec<RoleId>,
@@ -81,7 +84,10 @@ pub enum MessageKind {
     Joined,
     Boosted,
     Pinned,
-    ThreadCreated,
+    /// The text is the name of the thread.
+    ThreadCreated(Option<ChannelId>),
+    /// Repeats the message that a thread began with, as its first one.
+    ThreadStarter,
     /// Notices that this version does not know.
     OtherNotice,
 }

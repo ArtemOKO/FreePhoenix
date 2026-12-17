@@ -13,7 +13,7 @@ use twilight_model::{
         permission_overwrite::{PermissionOverwrite, PermissionOverwriteType},
     },
     gateway::{event::Event, payload::incoming::GuildCreate},
-    guild::{Emoji, Guild, PremiumTier, Role},
+    guild::{Emoji, Guild, Member, PremiumTier, Role},
     id::Id,
     user::{CurrentUser, User},
     util::ImageHash,
@@ -51,6 +51,18 @@ pub fn current_user(user: &CurrentUser) -> model::User {
 }
 
 pub fn message(message: Message) -> model::Message {
+    let is_starter = message.kind == MessageType::ThreadStarterMessage;
+    if is_starter && let Some(original) = message.referenced_message {
+        return model::Message {
+            id: model::MessageId(snowflake(message.id)),
+            channel: model::ChannelId(snowflake(message.channel_id)),
+            kind: model::MessageKind::ThreadStarter,
+            // Those stay with the original.
+            reactions: Vec::new(),
+            thread: None,
+            ..self::message(*original)
+        };
+    }
     // Forwarded messages and notices about pins refer to others too.
     let reply_to = (message.kind == MessageType::Reply)
         .then(|| message.reference.as_ref()?.message_id)
@@ -77,7 +89,13 @@ pub fn message(message: Message) -> model::Message {
             | MessageType::GuildBoostTier2
             | MessageType::GuildBoostTier3 => model::MessageKind::Boosted,
             MessageType::ChannelMessagePinned => model::MessageKind::Pinned,
-            MessageType::ThreadCreated => model::MessageKind::ThreadCreated,
+            MessageType::ThreadCreated => model::MessageKind::ThreadCreated(
+                message
+                    .reference
+                    .as_ref()
+                    .and_then(|it| it.channel_id)
+                    .map(|id| model::ChannelId(snowflake(id))),
+            ),
             _ => model::MessageKind::OtherNotice,
         },
         content: message.content,
@@ -95,6 +113,7 @@ pub fn message(message: Message) -> model::Message {
             })
             .collect(),
         embeds: message.embeds.into_iter().map(embed).collect(),
+        thread: message.thread.and_then(thread).map(Box::new),
         reply_to,
         mentions: message
             .mentions
@@ -302,6 +321,9 @@ fn channel(channel: Channel, guild: model::GuildId) -> model::Channel {
             ChannelType::GuildCategory => model::ChannelKind::Category,
             ChannelType::GuildVoice | ChannelType::GuildStageVoice => model::ChannelKind::Voice,
             ChannelType::GuildForum | ChannelType::GuildMedia => model::ChannelKind::Forum,
+            ChannelType::AnnouncementThread
+            | ChannelType::PublicThread
+            | ChannelType::PrivateThread => model::ChannelKind::Thread,
             _ => model::ChannelKind::Other,
         },
         name: channel.name.unwrap_or_default(),
@@ -314,6 +336,28 @@ fn channel(channel: Channel, guild: model::GuildId) -> model::Channel {
             .iter()
             .filter_map(overwrite)
             .collect(),
+        thread: channel.thread_metadata.map(|data| model::Thread {
+            archived: data.archived,
+            archived_at_ms: data.archive_timestamp.as_micros() / 1000,
+            locked: data.locked,
+            message_count: channel.message_count.unwrap_or_default(),
+            last_message: channel
+                .last_message_id
+                .map(|id| model::MessageId(snowflake(id))),
+        }),
+    }
+}
+
+/// `None` for anything that is not a thread of a server.
+pub fn thread(thread: Channel) -> Option<model::Channel> {
+    let guild = model::GuildId(snowflake(thread.guild_id?));
+    Some(channel(thread, guild)).filter(|it| it.thread.is_some())
+}
+
+pub fn member(member: Member) -> model::Member {
+    model::Member {
+        user: user(&member.user),
+        nick: member.nick,
     }
 }
 
@@ -335,6 +379,7 @@ fn role(role: Role) -> model::Role {
         id: model::RoleId(snowflake(role.id)),
         name: role.name,
         permissions: model::Permissions(role.permissions.bits()),
+        mentionable: role.mentionable,
     }
 }
 
@@ -354,6 +399,7 @@ fn guild(guild: Guild, me: model::UserId) -> model::Guild {
         channels: guild
             .channels
             .into_iter()
+            .chain(guild.threads)
             .map(|it| channel(it, id))
             .collect(),
         my_roles: guild
@@ -411,6 +457,25 @@ pub fn event(event: Event, me: model::UserId) -> Option<model::Event> {
         },
         Event::ChannelCreate(create) => changed_channel(create.0)?,
         Event::ChannelUpdate(update) => changed_channel(update.0)?,
+        Event::ThreadCreate(create) => model::Event::ChannelChanged(thread(create.0)?),
+        Event::ThreadUpdate(update) => model::Event::ChannelChanged(thread(update.0)?),
+        Event::ThreadDelete(delete) => model::Event::ChannelRemoved {
+            guild: model::GuildId(snowflake(delete.guild_id)),
+            channel: model::ChannelId(snowflake(delete.id)),
+        },
+        Event::ThreadListSync(sync) => model::Event::ThreadsSynced {
+            guild: model::GuildId(snowflake(sync.guild_id)),
+            parents: sync
+                .channel_ids
+                .iter()
+                .map(|id| model::ChannelId(snowflake(*id)))
+                .collect(),
+            threads: sync
+                .threads
+                .into_iter()
+                .map(|it| channel(it, model::GuildId(snowflake(sync.guild_id))))
+                .collect(),
+        },
         Event::ChannelDelete(delete) => model::Event::ChannelRemoved {
             guild: model::GuildId(snowflake(delete.guild_id?)),
             channel: model::ChannelId(snowflake(delete.id)),

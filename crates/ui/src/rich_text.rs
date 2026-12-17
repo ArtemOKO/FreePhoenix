@@ -1,6 +1,11 @@
 //! Draws message texts with their markdown.
 
-use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
 
 use freephoenix_model::{
     ChannelId, Emoji, Message, MessageId, Permissions, RoleId, UserId,
@@ -41,6 +46,8 @@ pub struct Names<'a> {
     pub state: &'a State,
     /// The message that the text belongs to.
     pub message: Option<&'a Message>,
+    /// Names that the user chose for mentions in this run.
+    pub people: &'a HashMap<UserId, String>,
     pub zone: &'a TimeZone,
 }
 
@@ -55,6 +62,7 @@ impl Names<'_> {
                 let me = self.state.me().filter(|me| me.id == id)?;
                 Some(me.display_name())
             })
+            .or_else(|| self.people.get(&id).map(String::as_str))
             .or(mention.map(|mention| mention.user_name.as_str()));
         format!("@{}", name.unwrap_or("unknown-user"))
     }
@@ -86,7 +94,28 @@ impl Names<'_> {
         {
             return ("#no-access".to_owned(), false);
         }
-        (format!("#{}", channel.name), channel.kind.has_timeline())
+        (format!("#{}", channel.name), channel.kind.can_open())
+    }
+
+    /// The name in place of a code like `<@123>`, if it is one.
+    pub fn of_code(&self, code: &str) -> Option<String> {
+        let blocks = markup::parse(code);
+        let [Block::Text(spans)] = &blocks[..] else {
+            return None;
+        };
+        match &spans[..] {
+            [
+                Span {
+                    kind:
+                        kind @ (SpanKind::User(_)
+                        | SpanKind::Role(_)
+                        | SpanKind::Channel(_)
+                        | SpanKind::Emoji(_)),
+                    ..
+                },
+            ] => Some(self.resolve(kind).0),
+            _ => None,
+        }
     }
 
     /// The text of a span without its looks, and what a click on it does.

@@ -36,6 +36,13 @@ pub enum Event {
         role: RoleId,
     },
     ChannelChanged(Channel),
+    /// All active threads of these channels, or of the whole server if the list
+    /// is empty.
+    ThreadsSynced {
+        guild: GuildId,
+        parents: Vec<ChannelId>,
+        threads: Vec<Channel>,
+    },
     ChannelRemoved {
         guild: GuildId,
         channel: ChannelId,

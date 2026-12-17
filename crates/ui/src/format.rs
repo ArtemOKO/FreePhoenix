@@ -44,6 +44,16 @@ pub fn discord_time(seconds: i64, format: char, zone: &TimeZone) -> String {
         .to_string()
 }
 
+/// How long ago something was.
+pub fn ago(milliseconds: i64) -> String {
+    relative(milliseconds / 1000, Timestamp::now().as_second())
+}
+
+pub fn count(count: u32, unit: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
 fn relative(seconds: i64, now: i64) -> String {
     let difference = seconds.saturating_sub(now);
     let size = difference.unsigned_abs();

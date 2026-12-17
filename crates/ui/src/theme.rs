@@ -85,6 +85,8 @@ pub struct Sizes {
     pub server_button: Pixels,
     pub channel_list: Pixels,
     pub channel_row: Pixels,
+    /// A thread or a post in a list of them.
+    pub thread_row: Pixels,
     pub header: Pixels,
     pub avatar: Pixels,
     /// In the list to choose from.
@@ -159,6 +161,7 @@ impl Tokens {
                 server_button: px(48.),
                 channel_list: px(240.),
                 channel_row: px(32.),
+                thread_row: px(56.),
                 header: px(48.),
                 avatar: px(40.),
                 emoji: px(26.),

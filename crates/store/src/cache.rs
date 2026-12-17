@@ -7,7 +7,7 @@ use crate::{Change, State};
 
 /// Grows when the tables or the stored types change. Older files are deleted:
 /// Discord still has everything in them.
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 
 const FILE: &str = "cache.sqlite3";
 
@@ -186,6 +186,7 @@ impl Cache {
             | Event::MyRolesChanged { guild: id, .. }
             | Event::RoleChanged { guild: id, .. }
             | Event::RoleRemoved { guild: id, .. }
+            | Event::ThreadsSynced { guild: id, .. }
             | Event::ChannelChanged(Channel { guild: id, .. })
             | Event::ChannelRemoved { guild: id, .. } => {
                 if let Event::ChannelRemoved { channel, .. } = event {

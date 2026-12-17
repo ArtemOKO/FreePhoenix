@@ -4,7 +4,30 @@ use freephoenix_model::{Channel, Guild, OverwriteTarget, Permissions, UserId};
 /// documentation: the owner and administrators may do everything, for others
 /// the channel changes the permissions of `@everyone`, then of their roles,
 /// then of the person.
+///
+/// A thread has the permissions of its channel with one for writing of its own.
 pub fn channel_permissions(guild: &Guild, me: UserId, channel: &Channel) -> Permissions {
+    let Some(thread) = &channel.thread else {
+        return own_permissions(guild, me, channel);
+    };
+    let parent = guild
+        .channels
+        .iter()
+        .find(|it| Some(it.id) == channel.parent);
+    let Some(parent) = parent else {
+        return Permissions::NONE;
+    };
+    let permissions = own_permissions(guild, me, parent);
+    let can_write = permissions.contains(Permissions::SEND_MESSAGES_IN_THREADS)
+        && (!thread.locked || permissions.contains(Permissions::MANAGE_THREADS));
+    if can_write {
+        permissions | Permissions::SEND_MESSAGES
+    } else {
+        permissions & !Permissions::SEND_MESSAGES
+    }
+}
+
+fn own_permissions(guild: &Guild, me: UserId, channel: &Channel) -> Permissions {
     if guild.owner == me {
         return Permissions::ALL;
     }
@@ -56,6 +79,7 @@ mod tests {
             id: RoleId::new(id).unwrap(),
             name: format!("role {id}"),
             permissions,
+            mentionable: false,
         }
     }
 
@@ -69,6 +93,27 @@ mod tests {
 
     fn role_target(id: u64) -> OverwriteTarget {
         OverwriteTarget::Role(RoleId::new(id).unwrap())
+    }
+
+    #[test]
+    fn threads_follow_their_channel() {
+        let in_threads = Permissions::SEND_MESSAGES_IN_THREADS;
+        let mut guild = guild(1);
+        guild.roles = vec![role(1, VIEW | in_threads)];
+        let parent = channel(1, 10);
+        let mut thread = crate::fixtures::thread(1, 11, 10);
+        guild.channels = vec![parent, thread.clone()];
+        let me = user_id(ME);
+        assert_eq!(
+            channel_permissions(&guild, me, &thread),
+            VIEW | in_threads | SEND
+        );
+        if let Some(thread) = &mut thread.thread {
+            thread.locked = true;
+        }
+        assert_eq!(channel_permissions(&guild, me, &thread), VIEW | in_threads);
+        guild.channels[0].overwrites = vec![overwrite(role_target(1), Permissions::NONE, VIEW)];
+        assert_eq!(channel_permissions(&guild, me, &thread), Permissions::NONE);
     }
 
     #[test]

@@ -2,7 +2,10 @@
 
 use std::{sync::Arc, time::Duration};
 
-use freephoenix_model::{ChannelId, Connection, Emoji, Event, Message, MessageId, User};
+use freephoenix_model::{
+    Channel, ChannelId, Connection, Emoji, Event, GuildId, Member, Message, MessageId, ThreadStart,
+    User,
+};
 use futures_util::{FutureExt, future::BoxFuture};
 use tokio::sync::mpsc;
 use twilight_gateway::{
@@ -14,15 +17,22 @@ use twilight_http_ratelimiting::RateLimiter;
 use twilight_model::{
     gateway::{CloseCode, event::Event as RawEvent},
     http::attachment::Attachment,
+    util::Timestamp,
 };
 
 use crate::{
-    ApiError, Endpoints, MAX_PAGE, NewFile, NewMessage, Rest, Session, Update, convert, crypto,
+    ApiError, Endpoints, MAX_PAGE, NewFile, NewMessage, Rest, Session, ThreadPage, Update, convert,
+    crypto,
 };
 
 /// Enough for a burst of servers at the start. When the reader is slower, the
 /// gateway waits for it.
 const UPDATE_BUFFER: usize = 256;
+
+/// Suggestions for a mention.
+const FOUND_MEMBERS: u16 = 10;
+
+const ARCHIVED_THREADS: u64 = 50;
 
 /// A large file over a slow connection takes its time.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -59,7 +69,11 @@ const WANTED_EVENTS: EventTypeFlags = EventTypeFlags::READY
     .union(EventTypeFlags::REACTION_REMOVE)
     .union(EventTypeFlags::REACTION_REMOVE_ALL)
     .union(EventTypeFlags::REACTION_REMOVE_EMOJI)
-    .union(EventTypeFlags::TYPING_START);
+    .union(EventTypeFlags::TYPING_START)
+    .union(EventTypeFlags::THREAD_CREATE)
+    .union(EventTypeFlags::THREAD_UPDATE)
+    .union(EventTypeFlags::THREAD_DELETE)
+    .union(EventTypeFlags::THREAD_LIST_SYNC);
 
 /// Checks the token and starts receiving events.
 ///
@@ -244,6 +258,79 @@ impl Rest for BotRest {
                 .create_typing_trigger(convert::id(channel.0))
                 .await?;
             Ok(())
+        }
+        .boxed()
+    }
+
+    fn create_thread(
+        &self,
+        channel: ChannelId,
+        name: String,
+        start: ThreadStart,
+    ) -> BoxFuture<'_, Result<Channel, ApiError>> {
+        async move {
+            let parent = convert::id(channel.0);
+            let thread = match start {
+                ThreadStart::Message(message) => {
+                    self.client
+                        .create_thread_from_message(parent, convert::id(message.0), &name)
+                        .await?
+                        .model()
+                        .await?
+                }
+                ThreadStart::Post(text) => {
+                    let request = self.client.create_forum_thread(parent, &name);
+                    let post = request.message().content(&text).await?;
+                    post.model().await?.channel
+                }
+            };
+            convert::thread(thread)
+                .ok_or_else(|| ApiError::Unexpected("the thread has no server".to_owned()))
+        }
+        .boxed()
+    }
+
+    fn archived_threads(
+        &self,
+        channel: ChannelId,
+        before_ms: Option<i64>,
+    ) -> BoxFuture<'_, Result<ThreadPage, ApiError>> {
+        async move {
+            let before = before_ms
+                .and_then(|time| Timestamp::from_micros(time * 1000).ok())
+                .map(|time| time.iso_8601().to_string());
+            let mut request = self
+                .client
+                .public_archived_threads(convert::id(channel.0))
+                .limit(ARCHIVED_THREADS);
+            if let Some(before) = &before {
+                request = request.before(before);
+            }
+            let page = request.await?.model().await?;
+            Ok(ThreadPage {
+                has_more: page.has_more.unwrap_or_default(),
+                threads: page
+                    .threads
+                    .into_iter()
+                    .filter_map(convert::thread)
+                    .collect(),
+            })
+        }
+        .boxed()
+    }
+
+    fn find_members(
+        &self,
+        guild: GuildId,
+        name: String,
+    ) -> BoxFuture<'_, Result<Vec<Member>, ApiError>> {
+        async move {
+            let request = self
+                .client
+                .search_guild_members(convert::id(guild.0), &name)
+                .limit(FOUND_MEMBERS);
+            let members = request.await?.models().await?;
+            Ok(members.into_iter().map(convert::member).collect())
         }
         .boxed()
     }

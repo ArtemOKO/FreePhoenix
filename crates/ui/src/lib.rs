@@ -14,7 +14,7 @@ mod rich_text;
 mod shell;
 pub mod theme;
 
-pub use bridge::{Bridge, Command, Page, PictureError, PictureId, Update};
+pub use bridge::{Bridge, Command, Page, PictureError, PictureId, ThreadPage, Update};
 pub use shell::Shell;
 
 #[cfg(test)]

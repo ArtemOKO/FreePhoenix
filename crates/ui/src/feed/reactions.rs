@@ -66,9 +66,7 @@ impl Feed {
             let Picked(emoji) = picked;
             match (emoji, purpose) {
                 (Some(emoji), EmojiUse::React(message)) => this.react(message, emoji, true),
-                (Some(emoji), EmojiUse::Write) => this.composer.update(cx, |composer, cx| {
-                    composer.insert(emoji.to_string(), window, cx);
-                }),
+                (Some(emoji), EmojiUse::Write) => this.insert_emoji(emoji, window, cx),
                 (None, _) => {}
             }
             this.focus(window, cx);
@@ -232,7 +230,8 @@ impl Feed {
         let Some(channel) = self.state.open_channel() else {
             return;
         };
-        if matches!(self.writing, Writing::Edit { .. })
+        if matches!(self.writing, Writing::Edit { .. } | Writing::Thread(_))
+            || self.in_forum()
             || self.composer.read(cx).value().trim().is_empty()
         {
             return;

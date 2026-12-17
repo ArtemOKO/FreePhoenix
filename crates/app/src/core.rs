@@ -14,9 +14,14 @@ use std::{
 };
 
 use async_channel::{Receiver, Sender};
-use freephoenix_api::{ApiError, Files, NewFile, NewMessage, Rest, Session, Update as ApiUpdate};
+use freephoenix_api::{
+    ApiError, Files, NewFile, NewMessage, Rest, Session, ThreadPage, Update as ApiUpdate,
+};
 use freephoenix_auth::{SecretToken, SignIn, TokenStore, TokenStoreError};
-use freephoenix_model::{ChannelId, Connection, Event, Message, MessageId, Upload, UploadSource};
+use freephoenix_model::{
+    Channel, ChannelId, Connection, Event, GuildId, Member, Message, MessageId, Upload,
+    UploadSource,
+};
 use freephoenix_store::{Cache, CacheError, PendingId};
 use freephoenix_ui::{Bridge, Command, Page, PictureError, Update};
 use tokio::sync::mpsc;
@@ -140,6 +145,9 @@ enum Done {
     Edited(MessageId, Result<Message, ApiError>),
     Deleted(ChannelId, MessageId, Result<(), ApiError>),
     Reacted(Result<(), ApiError>),
+    Threads(ChannelId, Result<ThreadPage, ApiError>),
+    ThreadCreated(ChannelId, Result<Channel, ApiError>),
+    Members(GuildId, String, Result<Vec<Member>, ApiError>),
     Notice(String),
 }
 
@@ -382,6 +390,38 @@ impl<S: SignIn + 'static> Worker<S> {
                 }
                 Ok(())
             }
+            Command::LoadThreads { channel, before_ms } => {
+                let Some(rest) = self.rest() else {
+                    return self.threads_loaded(channel, Err(ApiError::Network)).await;
+                };
+                self.spawn(async move {
+                    Done::Threads(channel, rest.archived_threads(channel, before_ms).await)
+                });
+                Ok(())
+            }
+            Command::CreateThread {
+                channel,
+                name,
+                start,
+            } => {
+                let Some(rest) = self.rest() else {
+                    return self.thread_created(channel, Err(ApiError::Network)).await;
+                };
+                self.spawn(async move {
+                    let result = rest.create_thread(channel, name, start).await;
+                    Done::ThreadCreated(channel, result)
+                });
+                Ok(())
+            }
+            Command::FindMembers { guild, name } => {
+                if let Some(rest) = self.rest() {
+                    self.spawn(async move {
+                        let result = rest.find_members(guild, name.clone()).await;
+                        Done::Members(guild, name, result)
+                    });
+                }
+                Ok(())
+            }
             Command::LoadPicture(id) => match self.pictures.load(id) {
                 Some(id) => {
                     let result = Err(PictureError::Dropped);
@@ -465,6 +505,21 @@ impl<S: SignIn + 'static> Worker<S> {
             Done::Edited(message, result) => self.edited(message, result).await,
             Done::Deleted(channel, message, result) => self.deleted(channel, message, result).await,
             Done::Reacted(result) => self.reacted(result).await,
+            Done::Threads(channel, result) => self.threads_loaded(channel, result).await,
+            Done::ThreadCreated(channel, result) => self.thread_created(channel, result).await,
+            Done::Members(guild, name, result) => {
+                // The people who write in the channel are offered anyway.
+                let members = result.unwrap_or_else(|error| {
+                    tracing::debug!(%error, "cannot search for members");
+                    Vec::new()
+                });
+                self.send(Update::Members {
+                    guild,
+                    name,
+                    members,
+                })
+                .await
+            }
             Done::Notice(text) => self.send(Update::Notice(text)).await,
         }
     }
@@ -569,6 +624,36 @@ impl<S: SignIn + 'static> Worker<S> {
                 self.send(Update::Notice(text)).await
             }
         }
+    }
+
+    async fn threads_loaded(
+        &self,
+        channel: ChannelId,
+        result: Result<ThreadPage, ApiError>,
+    ) -> Result<(), Stopped> {
+        let result = result
+            .map(|page| freephoenix_ui::ThreadPage {
+                threads: page.threads,
+                has_more: page.has_more,
+            })
+            .map_err(|error| error.to_string());
+        self.send(Update::Threads { channel, result }).await
+    }
+
+    async fn thread_created(
+        &mut self,
+        channel: ChannelId,
+        result: Result<Channel, ApiError>,
+    ) -> Result<(), Stopped> {
+        let result = match result {
+            Ok(thread) => {
+                let id = thread.id;
+                self.on_event(Event::ChannelChanged(thread)).await?;
+                Ok(id)
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        self.send(Update::ThreadCreated { channel, result }).await
     }
 
     async fn on_event(&mut self, event: Event) -> Result<(), Stopped> {

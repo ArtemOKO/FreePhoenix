@@ -258,6 +258,7 @@ fn account() -> Option<(User, Guild)> {
         position: 0,
         parent: None,
         overwrites: Vec::new(),
+        thread: None,
     };
     let guild = Guild {
         id: guild,
@@ -269,6 +270,7 @@ fn account() -> Option<(User, Guild)> {
             id: guild.everyone_role(),
             name: "@everyone".to_owned(),
             permissions: Permissions::ALL,
+            mentionable: false,
         }],
         channels: vec![channel],
         my_roles: Vec::new(),
@@ -292,6 +294,7 @@ fn message(index: u64) -> Option<Message> {
         _ => "ok".to_owned(),
     };
     Some(Message {
+        thread: None,
         id: MessageId::new(index)?,
         channel: ChannelId::new(10)?,
         author: user(2 + index / 3 % 4, "person")?,

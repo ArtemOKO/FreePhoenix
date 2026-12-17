@@ -27,6 +27,7 @@ const RULES: u64 = 102;
 const RUST: u64 = 103;
 const PICTURES: u64 = 105;
 const EMOJI: u64 = 106;
+const FORUM: u64 = 104;
 
 const FORMATTING: &str = "**bold** *italic* ***both*** __underline__ ~~strike~~ `code` \
     ||a secret 🔥 spoiler|| and https://example.com/a_b_c, \
@@ -216,6 +217,33 @@ fn fill_emoji(server: &MockDiscord) {
     }
 }
 
+fn fill_threads(server: &MockDiscord) {
+    server.add_member(&mock::person(4, "anatoly", "Анатолий"), Some("Толя"));
+    server.add_member(&anna(), None);
+    let question = server.post(RULES, &anna(), "Кто соберёт правила в один список?");
+    let mut thread = mock::thread(question, RULES, "Правила списком");
+    thread["message_count"] = json!(1);
+    server.add_thread(&thread);
+    server.post(question, &boris(), "Я могу");
+    let posts = [
+        "Как собрать клиент на Arch",
+        "Идеи для тем",
+        "Ошибка при входе",
+    ];
+    for (index, name) in (1_u64..).zip(posts) {
+        let id = 1_300_000_000_000_000_000 + (index << 50);
+        let mut post = mock::thread(id, FORUM, name);
+        post["message_count"] = json!(1);
+        server.add_thread(&post);
+        server.post(id, &anna(), &format!("{name}: подробности"));
+        server.post(id, &boris(), "Ответ");
+    }
+    for index in (1_u64..=70).rev() {
+        let id = 1_200_000_000_000_000_000 + (index << 45);
+        server.add_archived_thread(mock::thread(id, FORUM, &format!("Старая тема {index}")));
+    }
+}
+
 fn boris() -> Value {
     mock::person(3, "boris", "Борис")
 }
@@ -242,7 +270,7 @@ fn fill(server: &MockDiscord) {
             ),
             mock::channel(PICTURES, 0, "pictures", 2, Some(100)),
             mock::channel(EMOJI, 0, "emoji", 3, Some(100)),
-            mock::channel(104, 15, "forum", 4, Some(100)),
+            mock::channel(FORUM, 15, "forum", 4, Some(100)),
             mock::channel(110, 4, "Voice channels", 1, None),
             mock::channel(111, 2, "Lounge", 0, Some(110)),
         ],
@@ -253,11 +281,19 @@ fn fill(server: &MockDiscord) {
         { "id": "902", "name": "wide", "available": true },
         { "id": "903", "name": "missing", "available": true },
     ]);
-    // Add reactions and attach files, besides the usual ones.
-    guild["roles"][0]["permissions"] = json!("101440");
+    // Add reactions, attach files and call everyone, besides the usual ones.
+    let permissions: u64 = 101_440 | (1 << 17) | (1 << 35) | (1 << 38);
+    guild["roles"][0]["permissions"] = json!(permissions.to_string());
+    let mut role = guild["roles"][0].clone();
+    role["id"] = json!("50");
+    role["name"] = json!("Модераторы");
+    if let Some(roles) = guild["roles"].as_array_mut() {
+        roles.push(role);
+    }
     server.add_guild(guild);
     fill_pictures(server);
     fill_emoji(server);
+    fill_threads(server);
     server.add_guild(mock::guild(
         2,
         "Игры и музыка",

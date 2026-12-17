@@ -15,10 +15,10 @@ mod permissions;
 mod snowflake;
 mod user;
 
-pub use channel::{Channel, ChannelKind, Overwrite, OverwriteTarget};
+pub use channel::{Channel, ChannelKind, Overwrite, OverwriteTarget, Thread, ThreadStart};
 pub use emoji::{Emoji, Reaction, Sticker};
 pub use event::{Connection, Event};
-pub use guild::{Guild, Role};
+pub use guild::{Guild, Member, Role};
 pub use id::{ChannelId, EmojiId, GuildId, MessageId, RoleId, UserId};
 pub use media::{
     Attachment, Embed, EmbedField, EmbedLine, Picture, PictureKind, Upload, UploadSource,
