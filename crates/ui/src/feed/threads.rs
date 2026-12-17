@@ -487,7 +487,16 @@ impl Feed {
         let browsing = self.browsing;
         (channel.kind.has_timeline() && channel.kind.has_threads()).then(|| {
             Button::new("browse-threads")
-                .label(if browsing { "Messages" } else { "Threads" })
+                .label(if browsing {
+                    "Back to messages"
+                } else {
+                    "Threads"
+                })
+                .tooltip(if browsing {
+                    "Show the messages of the channel"
+                } else {
+                    "Separate conversations inside this channel"
+                })
                 .ghost()
                 .small()
                 .on_click(cx.listener(move |this, _, _, cx| this.browse(!browsing, cx)))
