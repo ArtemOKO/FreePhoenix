@@ -7,17 +7,22 @@
 
 pub mod bot;
 mod convert;
+mod crypto;
 mod error;
+mod files;
 #[cfg(feature = "mock")]
 pub mod mock;
 
 use std::sync::Arc;
 
-use freephoenix_model::{ChannelId, Event, Message, MessageId, User};
+use freephoenix_model::{
+    Channel, ChannelId, Emoji, Event, GuildId, Member, Message, MessageId, ThreadStart, User,
+};
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
 pub use error::ApiError;
+pub use files::Files;
 
 /// The most messages that Discord returns at once.
 pub const MAX_PAGE: u16 = 100;
@@ -33,12 +38,81 @@ pub trait Rest: Send + Sync {
         limit: u16,
     ) -> BoxFuture<'_, Result<Vec<Message>, ApiError>>;
 
-    /// Sends a text message and returns it as Discord stored it.
+    /// Sends a message and returns it as Discord stored it.
     fn send_message(
         &self,
         channel: ChannelId,
+        message: NewMessage,
+    ) -> BoxFuture<'_, Result<Message, ApiError>>;
+
+    /// Replaces the text of an own message.
+    fn edit_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
         content: String,
     ) -> BoxFuture<'_, Result<Message, ApiError>>;
+
+    fn delete_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> BoxFuture<'_, Result<(), ApiError>>;
+
+    /// Puts the own reaction under a message or takes it away.
+    fn react(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Emoji,
+        add: bool,
+    ) -> BoxFuture<'_, Result<(), ApiError>>;
+
+    /// Others see for ten seconds that the account is writing.
+    fn start_typing(&self, channel: ChannelId) -> BoxFuture<'_, Result<(), ApiError>>;
+
+    /// Creates a public thread, or a post in a forum.
+    fn create_thread(
+        &self,
+        channel: ChannelId,
+        name: String,
+        start: ThreadStart,
+    ) -> BoxFuture<'_, Result<Channel, ApiError>>;
+
+    /// Public threads that were archived before this time, the newest first.
+    fn archived_threads(
+        &self,
+        channel: ChannelId,
+        before_ms: Option<i64>,
+    ) -> BoxFuture<'_, Result<ThreadPage, ApiError>>;
+
+    /// People whose names begin with this text.
+    fn find_members(
+        &self,
+        guild: GuildId,
+        name: String,
+    ) -> BoxFuture<'_, Result<Vec<Member>, ApiError>>;
+}
+
+#[derive(Debug)]
+pub struct ThreadPage {
+    pub threads: Vec<Channel>,
+    pub has_more: bool,
+}
+
+/// Must have a text or a file.
+#[derive(Clone, Default)]
+pub struct NewMessage {
+    pub content: String,
+    /// A message of the same channel.
+    pub reply_to: Option<MessageId>,
+    pub files: Vec<NewFile>,
+}
+
+#[derive(Clone)]
+pub struct NewFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
 }
 
 /// A signed-in account. Dropping it closes the connection.
@@ -65,4 +139,7 @@ pub struct Endpoints {
     pub rest: Option<String>,
     /// Full address that starts with `ws://`.
     pub gateway: Option<String>,
+    /// Host and port of an HTTP server without TLS that has the files of all
+    /// other servers under `/files/{host}/{path}`.
+    pub files: Option<String>,
 }

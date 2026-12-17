@@ -16,16 +16,18 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 
 | Feature | Windows | Linux | Note |
 | --- | --- | --- | --- |
-| Server and channel list | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Initials instead of pictures until stage 2 |
-| Message history | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Plain text until stage 2 |
+| Server and channel list | done | done | Checked with a real bot on Arch and by a tester on Windows 10. Server icons were checked only with the demo on Linux |
+| Message history | done | done | Checked with a real bot on Arch and by a tester on Windows 10. |
 | Sending text | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
 | Live updates | done | done | Checked with a real bot on Arch and by a tester on Windows 10 |
-| Markdown | planned | planned | Stage 2 |
-| Replies, editing, deleting | planned | planned | Stage 2 |
-| Reactions, emoji, stickers | planned | planned | Stage 2 |
-| Attachments and embeds | planned | planned | Stage 2 |
-| Mentions and typing indicator | planned | planned | Stage 2 |
-| Threads and forums | planned | planned | Stage 2 |
+| Markdown | in progress | done | Checked on Arch. |
+| Replies, editing, deleting | in progress | done | Checked on Arch |
+| Reactions, emoji, stickers | in progress | done | Checked on Arch. Nothing moves yet, stickers cannot be sent |
+| Pictures, avatars, files, embeds | in progress | done | Checked on Arch. GIFs do not move, videos open in the browser |
+| Sending files | in progress | done | Checked on Arch |
+| Mentions | in progress | done | Checked on Arch |
+| Typing indicator | in progress | done | Checked on Arch |
+| Threads and forums | in progress | done | Checked on Arch. No private threads, tags or files in new posts |
 
 ## Servers
 
@@ -33,7 +35,7 @@ system. Stages are described in [ROADMAP.md](ROADMAP.md).
 | --- | --- | --- | --- |
 | Members, roles, profiles | planned | planned | Stage 3 |
 | Pins and moderation | planned | planned | Stage 3 |
-| Server and channel settings | planned | planned | Stage 3 |
+| Creating channels, server and channel settings | planned | planned | Stage 3 |
 
 ## Social
 

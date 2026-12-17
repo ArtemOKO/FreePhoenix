@@ -49,6 +49,7 @@ ids! {
     /// messages in a channel.
     MessageId,
     RoleId,
+    EmojiId,
 }
 
 impl GuildId {

@@ -15,6 +15,7 @@ publish = false
 [workspace.dependencies]
 freephoenix-api = { path = "crates/api" }
 freephoenix-auth = { path = "crates/auth" }
+freephoenix-media = { path = "crates/media" }
 freephoenix-model = { path = "crates/model" }
 freephoenix-platform = { path = "crates/platform" }
 freephoenix-store = { path = "crates/store" }
@@ -25,10 +26,15 @@ freephoenix-ui = { path = "crates/ui" }
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 
 async-channel = "2.5.0"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "multipart", "query", "tokio", "ws"] }
 dirs = "7.0.0"
+emojis = "0.9.1"
 futures-util = "0.3.34"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["client", "http1", "http2"] }
+hyper-rustls = { version = "0.27.11", default-features = false, features = ["http1", "http2", "ring", "rustls-platform-verifier", "tls12"] }
+hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "http2", "tokio"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 jiff = "1.1.1"
 keyring = "4.2.0"
 libc = "0.2"
@@ -36,6 +42,7 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
@@ -44,6 +51,7 @@ tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 twilight-gateway = { version = "0.18.0", default-features = false, features = ["rustls-platform-verifier", "zstd"] }
 twilight-http = "0.18.0"
+twilight-http-ratelimiting = "0.18.0"
 twilight-model = "0.18.0"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console"] }
 winresource = "0.1.34"

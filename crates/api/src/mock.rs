@@ -13,12 +13,13 @@ use std::{
 use axum::{
     Json, Router,
     extract::{
-        Path, Query, State, WebSocketUpgrade,
+        DefaultBodyLimit, FromRequest, Multipart, Path, Query, RawQuery, Request, State,
+        WebSocketUpgrade,
         ws::{CloseFrame, Message as Frame, WebSocket},
     },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, patch, post, put},
 };
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
@@ -63,6 +64,11 @@ struct MockState {
     refuse_resume: bool,
     fail_sending: bool,
     offline: bool,
+    /// The newest first. They are not sent with the server.
+    archived_threads: Vec<Value>,
+    members: Vec<Value>,
+    /// By address, without `https://` and what follows a question mark.
+    files: HashMap<String, Vec<u8>>,
 }
 
 impl MockDiscord {
@@ -82,6 +88,27 @@ impl MockDiscord {
                 "/api/v10/channels/{channel}/messages",
                 get(list_messages).post(create_message),
             )
+            .route(
+                "/api/v10/channels/{channel}/messages/{message}",
+                patch(edit_message).delete(delete_message),
+            )
+            .route(
+                "/api/v10/channels/{channel}/messages/{message}/reactions/{emoji}/@me",
+                put(add_reaction).delete(remove_reaction),
+            )
+            .route("/api/v10/channels/{channel}/typing", post(start_typing))
+            .route("/api/v10/channels/{channel}/threads", post(create_post))
+            .route(
+                "/api/v10/channels/{channel}/messages/{message}/threads",
+                post(create_thread),
+            )
+            .route(
+                "/api/v10/channels/{channel}/threads/archived/public",
+                get(archived_threads),
+            )
+            .route("/api/v10/guilds/{guild}/members/search", get(find_members))
+            .route("/files/{*address}", get(file))
+            .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
             .with_state((shared.clone(), address.clone()));
         let server = tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
@@ -99,6 +126,7 @@ impl MockDiscord {
         Endpoints {
             rest: Some(self.address.clone()),
             gateway: Some(format!("ws://{}", self.address)),
+            files: Some(self.address.clone()),
         }
     }
 
@@ -131,6 +159,62 @@ impl MockDiscord {
         let id = number(&message["id"]);
         self.shared.store_message(channel, message);
         id
+    }
+
+    /// The same as [`Self::post`], but `change` can add anything to the message
+    /// before it is sent, for example with [`make_reply`].
+    pub fn post_with(
+        &self,
+        channel: u64,
+        author: &Value,
+        text: &str,
+        change: impl FnOnce(&mut Value),
+    ) -> u64 {
+        let mut message = self.shared.new_message(channel, author, text);
+        change(&mut message);
+        let id = number(&message["id"]);
+        self.shared.store_message(channel, message);
+        id
+    }
+
+    /// Somebody on all servers, found by name. `nick` can be missing.
+    pub fn add_member(&self, person: &Value, nick: Option<&str>) {
+        let mut member = member(person);
+        member["nick"] = json!(nick);
+        self.shared.state().members.push(member);
+    }
+
+    /// Opens a thread on the first server. See [`thread`].
+    pub fn add_thread(&self, thread: &Value) {
+        self.shared.add_thread(thread);
+    }
+
+    /// A thread that clients have to ask for.
+    pub fn add_archived_thread(&self, mut thread: Value) {
+        thread["thread_metadata"]["archived"] = json!(true);
+        self.shared.state().archived_threads.push(thread);
+    }
+
+    /// Another person reacts. `emoji` is Discord's JSON, see [`emoji`].
+    pub fn react(&self, channel: u64, message: u64, user: u64, emoji: &Value, add: bool) {
+        self.shared.react(channel, message, user, emoji, add);
+    }
+
+    /// Another person starts to write.
+    pub fn type_in(&self, channel: u64, person: &Value) {
+        self.dispatch(
+            "TYPING_START",
+            json!({
+                "channel_id": channel.to_string(), "guild_id": "1",
+                "user_id": person["id"], "timestamp": 1_767_225_600,
+                "member": member(person),
+            }),
+        );
+    }
+
+    /// Puts a file on the file server. `address` starts with `https://`.
+    pub fn add_file(&self, address: &str, bytes: Vec<u8>) {
+        self.shared.state().files.insert(file_name(address), bytes);
     }
 
     /// Sends any event to all connections.
@@ -180,6 +264,19 @@ impl Drop for MockDiscord {
     }
 }
 
+impl MockState {
+    fn find_mut(&mut self, channel: u64, id: u64) -> Option<&mut Value> {
+        self.messages
+            .get_mut(&channel)?
+            .iter_mut()
+            .find(|message| number(&message["id"]) == id)
+    }
+
+    fn find(&mut self, channel: u64, id: u64) -> Option<Value> {
+        self.find_mut(channel, id).cloned()
+    }
+}
+
 impl Shared {
     fn state(&self) -> MutexGuard<'_, MockState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -205,6 +302,63 @@ impl Shared {
             .or_default()
             .push(message.clone());
         self.dispatch("MESSAGE_CREATE", message);
+    }
+}
+
+impl Shared {
+    fn add_thread(&self, thread: &Value) {
+        if let Some(guild) = self.state().guilds.first_mut() {
+            if !guild["threads"].is_array() {
+                guild["threads"] = json!([]);
+            }
+            if let Some(threads) = guild["threads"].as_array_mut() {
+                threads.push(thread.clone());
+            }
+        }
+        self.dispatch("THREAD_CREATE", thread.clone());
+    }
+
+    fn react(&self, channel: u64, message: u64, user: u64, emoji: &Value, add: bool) -> bool {
+        {
+            let mut state = self.state();
+            let Some(message) = state.find_mut(channel, message) else {
+                return false;
+            };
+            if !message["reactions"].is_array() {
+                message["reactions"] = json!([]);
+            }
+            let Some(list) = message["reactions"].as_array_mut() else {
+                return false;
+            };
+            if !list.iter().any(|it| it["emoji"] == *emoji) {
+                list.push(reaction(emoji, 0, false));
+            }
+            for it in list.iter_mut().filter(|it| it["emoji"] == *emoji) {
+                let count = it["count"].as_u64().unwrap_or_default();
+                it["count"] = json!(if add {
+                    count + 1
+                } else {
+                    count.saturating_sub(1)
+                });
+                if user == BOT_ID {
+                    it["me"] = json!(add);
+                }
+            }
+            list.retain(|it| it["count"] != 0);
+        }
+        self.dispatch(
+            if add {
+                "MESSAGE_REACTION_ADD"
+            } else {
+                "MESSAGE_REACTION_REMOVE"
+            },
+            json!({
+                "channel_id": channel.to_string(), "message_id": message.to_string(),
+                "user_id": user.to_string(), "guild_id": "1", "emoji": emoji,
+                "burst": false, "type": 0,
+            }),
+        );
+        true
     }
 }
 
@@ -262,8 +416,11 @@ async fn create_message(
     State((shared, _)): AppState,
     Path(channel): Path<u64>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    request: Request,
 ) -> Response {
+    let Some((body, files)) = read_message(request).await else {
+        return refuse(StatusCode::BAD_REQUEST, 50109, "Invalid form body");
+    };
     shared.state().log.push(format!("POST messages {channel}"));
     if !authorized(&headers) {
         return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
@@ -272,9 +429,277 @@ async fn create_message(
         return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
     }
     let text = body["content"].as_str().unwrap_or_default();
-    let message = shared.new_message(channel, &bot(), text);
+    let mut message = shared.new_message(channel, &bot(), text);
+    for (index, (name, bytes)) in files.into_iter().enumerate() {
+        let id = number(&message["id"]) + index as u64;
+        let path = format!("attachments/{channel}/{id}/{name}");
+        let mut attached = attachment(id, &path, &name, bytes.len(), png_size(&bytes));
+        attached["title"] = body["attachments"][index]["title"].clone();
+        if let Some(list) = message["attachments"].as_array_mut() {
+            list.push(attached);
+        }
+        for host in ["cdn.discordapp.com", "media.discordapp.net"] {
+            shared
+                .state()
+                .files
+                .insert(format!("{host}/{path}"), bytes.clone());
+        }
+    }
+    let original = number(&body["message_reference"]["message_id"]);
+    if original != 0 {
+        make_reply(
+            &mut message,
+            original,
+            shared.state().find(channel, original),
+        );
+    }
     shared.store_message(channel, message.clone());
     Json(message).into_response()
+}
+
+async fn add_reaction(
+    State((shared, _)): AppState,
+    Path((channel, message, emoji)): Path<(u64, u64, String)>,
+    headers: HeaderMap,
+) -> Response {
+    change_reaction(&shared, channel, message, &emoji, &headers, true)
+}
+
+async fn remove_reaction(
+    State((shared, _)): AppState,
+    Path((channel, message, emoji)): Path<(u64, u64, String)>,
+    headers: HeaderMap,
+) -> Response {
+    change_reaction(&shared, channel, message, &emoji, &headers, false)
+}
+
+fn change_reaction(
+    shared: &Shared,
+    channel: u64,
+    message: u64,
+    name: &str,
+    headers: &HeaderMap,
+    add: bool,
+) -> Response {
+    let method = if add { "PUT" } else { "DELETE" };
+    shared
+        .state()
+        .log
+        .push(format!("{method} reaction {message} {name}"));
+    if !authorized(headers) {
+        return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+    }
+    if shared.state().fail_sending {
+        return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
+    }
+    let emoji = match name.split_once(':') {
+        Some((name, id)) => emoji(name, id.parse().ok()),
+        None => emoji(name, None),
+    };
+    match shared.react(channel, message, BOT_ID, &emoji, add) {
+        true => StatusCode::NO_CONTENT.into_response(),
+        false => refuse(StatusCode::NOT_FOUND, 10008, "Unknown Message"),
+    }
+}
+
+async fn start_typing(State((shared, _)): AppState, Path(channel): Path<u64>) -> Response {
+    shared.state().log.push(format!("POST typing {channel}"));
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// A post in a forum.
+async fn create_post(
+    State((shared, _)): AppState,
+    Path(channel): Path<u64>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let log = format!("POST post {channel} {}", body["name"]);
+    shared.state().log.push(log);
+    if !authorized(&headers) {
+        return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+    }
+    if shared.state().fail_sending {
+        return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
+    }
+    let text = body["message"]["content"].as_str().unwrap_or_default();
+    let mut message = shared.new_message(channel, &bot(), text);
+    // Both have the same identifier at Discord.
+    let id = number(&message["id"]);
+    message["channel_id"] = json!(id.to_string());
+    let name = body["name"].as_str().unwrap_or_default();
+    let mut thread = thread(id, channel, name);
+    shared.add_thread(&thread);
+    shared.store_message(id, message.clone());
+    thread["message"] = message;
+    Json(thread).into_response()
+}
+
+async fn create_thread(
+    State((shared, _)): AppState,
+    Path((channel, message)): Path<(u64, u64)>,
+    Json(body): Json<Value>,
+) -> Response {
+    let log = format!("POST thread {message} {}", body["name"]);
+    shared.state().log.push(log);
+    if shared.state().fail_sending {
+        return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
+    }
+    let thread = thread(message, channel, body["name"].as_str().unwrap_or_default());
+    shared.add_thread(&thread);
+    Json(thread).into_response()
+}
+
+fn limit(query: &HashMap<String, String>) -> usize {
+    query
+        .get("limit")
+        .and_then(|it| it.parse().ok())
+        .unwrap_or(50)
+}
+
+async fn archived_threads(
+    State((shared, _)): AppState,
+    Path(channel): Path<u64>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let all = shared.state().archived_threads.clone();
+    let before = query.get("before").map(String::as_str);
+    // The times have one format, so their order is the one of the letters.
+    let is_wanted = |thread: &&Value| {
+        let time = thread["thread_metadata"]["archive_timestamp"].as_str();
+        number(&thread["parent_id"]) == channel && before.is_none_or(|it| time < Some(it))
+    };
+    let threads: Vec<_> = all.iter().filter(is_wanted).collect();
+    let page = &threads[..threads.len().min(limit(&query))];
+    Json(json!({
+        "threads": page, "members": [], "has_more": page.len() < threads.len(),
+    }))
+    .into_response()
+}
+
+async fn find_members(
+    State((shared, _)): AppState,
+    Path(guild): Path<u64>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let text = query.get("query").map(|it| it.to_lowercase());
+    let text = text.unwrap_or_default();
+    let mut state = shared.state();
+    state.log.push(format!("GET members {guild} {text}"));
+    let is_found = |member: &&Value| {
+        [&member["nick"], &member["user"]["username"]]
+            .iter()
+            .filter_map(|name| name.as_str())
+            .any(|name| name.to_lowercase().starts_with(&text))
+    };
+    let found: Vec<_> = state
+        .members
+        .iter()
+        .filter(is_found)
+        .take(limit(&query))
+        .collect();
+    Json(found).into_response()
+}
+
+/// The message itself and the files with their names.
+async fn read_message(request: Request) -> Option<(Value, Vec<(String, Vec<u8>)>)> {
+    let kind = request.headers().get(header::CONTENT_TYPE)?.to_str().ok()?;
+    if !kind.starts_with("multipart/") {
+        let Json(body) = Json::from_request(request, &()).await.ok()?;
+        return Some((body, Vec::new()));
+    }
+    let mut form = Multipart::from_request(request, &()).await.ok()?;
+    let (mut body, mut files) = (Value::Null, Vec::new());
+    while let Some(field) = form.next_field().await.ok()? {
+        match field.file_name().map(str::to_owned) {
+            Some(name) => files.push((name, field.bytes().await.ok()?.to_vec())),
+            None => body = serde_json::from_slice(&field.bytes().await.ok()?).ok()?,
+        }
+    }
+    Some((body, files))
+}
+
+fn file_name(address: &str) -> String {
+    let address = address.trim_start_matches("https://");
+    address.split('?').next().unwrap_or(address).to_owned()
+}
+
+async fn file(
+    State((shared, _)): AppState,
+    Path(address): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let mut state = shared.state();
+    let query = query.unwrap_or_default();
+    state.log.push(format!("GET file {address}?{query}"));
+    // The token must never get here.
+    if headers.contains_key(header::AUTHORIZATION) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match state.files.get(&address) {
+        Some(bytes) => bytes.clone().into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn edit_message(
+    State((shared, _)): AppState,
+    Path((channel, id)): Path<(u64, u64)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let changed = {
+        let mut state = shared.state();
+        state.log.push(format!("PATCH message {id}"));
+        if !authorized(&headers) {
+            return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+        }
+        let fail = state.fail_sending;
+        let Some(message) = state.find_mut(channel, id) else {
+            return refuse(StatusCode::NOT_FOUND, 10008, "Unknown Message");
+        };
+        if fail || message["author"]["id"] != bot()["id"] {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                50005,
+                "Cannot edit a message authored by another user",
+            );
+        }
+        message["content"] = body["content"].clone();
+        message["edited_timestamp"] = message["timestamp"].clone();
+        message.clone()
+    };
+    shared.dispatch("MESSAGE_UPDATE", changed.clone());
+    Json(changed).into_response()
+}
+
+async fn delete_message(
+    State((shared, _)): AppState,
+    Path((channel, id)): Path<(u64, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    {
+        let mut state = shared.state();
+        state.log.push(format!("DELETE message {id}"));
+        if !authorized(&headers) {
+            return refuse(StatusCode::UNAUTHORIZED, 0, "401: Unauthorized");
+        }
+        if state.fail_sending {
+            return refuse(StatusCode::FORBIDDEN, 50013, "Missing Permissions");
+        }
+        if state.find(channel, id).is_none() {
+            return refuse(StatusCode::NOT_FOUND, 10008, "Unknown Message");
+        }
+        if let Some(messages) = state.messages.get_mut(&channel) {
+            messages.retain(|message| number(&message["id"]) != id);
+        }
+    }
+    shared.dispatch(
+        "MESSAGE_DELETE",
+        json!({ "id": id.to_string(), "channel_id": channel.to_string() }),
+    );
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn gateway(
@@ -483,6 +908,60 @@ pub fn message(id: u64, channel: u64, author: &Value, text: &str) -> Value {
     })
 }
 
+/// An emoji of a font, or of a server if it has an identifier.
+pub fn emoji(name: &str, id: Option<u64>) -> Value {
+    match id {
+        Some(id) => json!({ "id": id.to_string(), "name": name }),
+        None => json!({ "id": null, "name": name }),
+    }
+}
+
+pub fn reaction(emoji: &Value, count: u64, me: bool) -> Value {
+    json!({
+        "emoji": emoji, "count": count, "me": me, "me_burst": false,
+        "burst_colors": [], "count_details": { "burst": 0, "normal": count },
+    })
+}
+
+/// An attachment for [`MockDiscord::post_with`]. `path` is the one on both
+/// file servers. With a size it is a picture.
+pub fn attachment(
+    id: u64,
+    path: &str,
+    name: &str,
+    bytes: usize,
+    size: Option<(u32, u32)>,
+) -> Value {
+    json!({
+        "id": id.to_string(),
+        "filename": name,
+        "size": bytes,
+        "url": format!("https://cdn.discordapp.com/{path}?ex=1&is=2&hm=3&"),
+        "proxy_url": format!("https://media.discordapp.net/{path}?ex=1&is=2&hm=3&"),
+        "content_type": if size.is_some() { "image/png" } else { "application/octet-stream" },
+        "width": size.map(|size| size.0),
+        "height": size.map(|size| size.1),
+    })
+}
+
+/// Width and height from the start of a PNG file.
+pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let rest = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    let number = |start: usize| {
+        let bytes = rest.get(start..start + 4)?;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    };
+    Some((number(8)?, number(12)?))
+}
+
+/// Turns a message into an answer. Without `original` it was deleted.
+pub fn make_reply(message: &mut Value, id: u64, original: Option<Value>) {
+    message["type"] = json!(19);
+    message["message_reference"] =
+        json!({ "message_id": id.to_string(), "channel_id": message["channel_id"] });
+    message["referenced_message"] = original.unwrap_or_default();
+}
+
 /// ISO 8601 in UTC. The date part is the well-known conversion from days to
 /// a civil date.
 fn timestamp(milliseconds: u64) -> String {
@@ -523,10 +1002,30 @@ pub fn channel(id: u64, kind: u8, name: &str, position: i32, parent: Option<u64>
     })
 }
 
+/// A public thread for [`MockDiscord::add_thread`]. Its identifier says when it
+/// was archived, too.
+pub fn thread(id: u64, parent: u64, name: &str) -> Value {
+    let mut thread = channel(id, 11, name, 0, Some(parent));
+    thread["guild_id"] = json!("1");
+    thread["message_count"] = json!(0);
+    thread["thread_metadata"] = json!({
+        "archived": false, "locked": false, "auto_archive_duration": 1440,
+        "archive_timestamp": timestamp((id >> 22) + 1_420_070_400_000),
+    });
+    thread
+}
+
+fn member(person: &Value) -> Value {
+    json!({
+        "user": person, "roles": [], "joined_at": null,
+        "deaf": false, "mute": false, "flags": 0,
+    })
+}
+
 /// A server where everyone may read and write and the bot has no extra roles.
 pub fn guild(id: u64, name: &str, channels: Vec<Value>) -> Value {
-    // View channels, send messages, read history.
-    let permissions = (1_u64 << 10) | (1 << 11) | (1 << 16);
+    // View channels, send messages, read history, create and answer threads.
+    let permissions = (1_u64 << 10) | (1 << 11) | (1 << 16) | (1 << 35) | (1 << 38);
     json!({
         "id": id.to_string(),
         "name": name,

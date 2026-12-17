@@ -1,4 +1,6 @@
-use crate::{Channel, ChannelId, Guild, GuildId, Message, MessageId, Role, RoleId, User, UserId};
+use crate::{
+    Channel, ChannelId, Emoji, Guild, GuildId, Message, MessageId, Role, RoleId, User, UserId,
+};
 
 /// Something that changed on Discord's side or in the connection to it.
 #[derive(Clone, Debug, PartialEq)]
@@ -11,10 +13,12 @@ pub enum Event {
         guilds: Vec<GuildId>,
     },
     GuildAvailable(Box<Guild>),
-    GuildRenamed {
+    GuildChanged {
         guild: GuildId,
         name: String,
         owner: UserId,
+        icon: Option<String>,
+        upload_limit: u64,
     },
     /// The account is no longer on the server. A server that is only down for
     /// a while is not reported.
@@ -32,6 +36,13 @@ pub enum Event {
         role: RoleId,
     },
     ChannelChanged(Channel),
+    /// All active threads of these channels, or of the whole server if the list
+    /// is empty.
+    ThreadsSynced {
+        guild: GuildId,
+        parents: Vec<ChannelId>,
+        threads: Vec<Channel>,
+    },
     ChannelRemoved {
         guild: GuildId,
         channel: ChannelId,
@@ -41,6 +52,34 @@ pub enum Event {
     MessagesRemoved {
         channel: ChannelId,
         messages: Vec<MessageId>,
+    },
+    GuildEmojisChanged {
+        guild: GuildId,
+        emojis: Vec<Emoji>,
+    },
+    ReactionAdded {
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Emoji,
+        by_me: bool,
+    },
+    ReactionRemoved {
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Emoji,
+        by_me: bool,
+    },
+    /// All reactions with one emoji, or with any.
+    ReactionsCleared {
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Option<Emoji>,
+    },
+    /// Somebody else started to write. Nothing says when they stop.
+    Typing {
+        channel: ChannelId,
+        user: UserId,
+        name: String,
     },
 }
 

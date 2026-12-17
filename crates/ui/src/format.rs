@@ -22,6 +22,57 @@ pub fn day(date: Date, today: Date) -> String {
     }
 }
 
+/// A time inside a message, in the format that its author chose. The letters
+/// are Discord's.
+pub fn discord_time(seconds: i64, format: char, zone: &TimeZone) -> String {
+    let Ok(time) = Timestamp::from_second(seconds) else {
+        return "invalid date".to_owned();
+    };
+    if format == 'R' {
+        return relative(seconds, Timestamp::now().as_second());
+    }
+    let pattern = match format {
+        't' => "%H:%M",
+        'T' => "%H:%M:%S",
+        'd' => "%d.%m.%Y",
+        'D' => "%-d %B %Y",
+        'F' => "%A, %-d %B %Y %H:%M",
+        _ => "%-d %B %Y %H:%M",
+    };
+    time.to_zoned_datetime(zone.clone())
+        .strftime(pattern)
+        .to_string()
+}
+
+/// How long ago something was.
+pub fn ago(milliseconds: i64) -> String {
+    relative(milliseconds / 1000, Timestamp::now().as_second())
+}
+
+pub fn count(count: u32, unit: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
+fn relative(seconds: i64, now: i64) -> String {
+    let difference = seconds.saturating_sub(now);
+    let size = difference.unsigned_abs();
+    let (count, unit) = match size {
+        0..60 => (size, "second"),
+        60..3_600 => (size / 60, "minute"),
+        3_600..86_400 => (size / 3_600, "hour"),
+        86_400..2_592_000 => (size / 86_400, "day"),
+        2_592_000..31_536_000 => (size / 2_592_000, "month"),
+        _ => (size / 31_536_000, "year"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    if difference < 0 {
+        format!("{count} {unit}{plural} ago")
+    } else {
+        format!("in {count} {unit}{plural}")
+    }
+}
+
 /// Up to two letters that stand for a picture.
 pub fn initials(name: &str) -> String {
     name.split(|symbol: char| !symbol.is_alphanumeric())
@@ -57,6 +108,20 @@ mod tests {
         assert_eq!(day(today, today), "Today");
         assert_eq!(day(date(2025, 12, 31), today), "Yesterday");
         assert_eq!(day(date(2025, 12, 3), today), "3 December 2025");
+    }
+
+    #[test]
+    fn times_in_messages() {
+        let time = |format| discord_time(1_618_935_630, format, &TimeZone::UTC);
+        assert_eq!(time('t'), "16:20");
+        assert_eq!(time('T'), "16:20:30");
+        assert_eq!(time('d'), "20.04.2021");
+        assert_eq!(time('f'), "20 April 2021 16:20");
+        assert_eq!(time('F'), "Tuesday, 20 April 2021 16:20");
+        assert_eq!(discord_time(i64::MAX, 'f', &TimeZone::UTC), "invalid date");
+        assert_eq!(relative(0, 60), "1 minute ago");
+        assert_eq!(relative(7_200, 0), "in 2 hours");
+        assert_eq!(relative(i64::MIN, i64::MAX), "292471208677 years ago");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, ops::Range};
 
-use freephoenix_model::{Message, MessageId, UserId};
+use freephoenix_model::{Message, MessageId, MessageKind, Reply, Upload, UserId};
 
 /// The messages of one channel without gaps, oldest first, followed by the
 /// ones that are still being sent.
@@ -31,11 +31,19 @@ pub struct Splice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PendingId(u64);
 
+impl PendingId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// A message that Discord has not confirmed yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub id: PendingId,
     pub content: String,
+    pub reply_to: Option<Reply>,
+    pub files: Vec<Upload>,
     /// Why sending failed. `None` while it is on its way.
     pub error: Option<String>,
 }
@@ -181,6 +189,19 @@ impl Timeline {
         })
     }
 
+    /// The message and its row, if it is loaded.
+    pub fn find(&self, id: MessageId) -> Option<(usize, &Message)> {
+        let index = self.position(id).ok()?;
+        Some((index, self.messages.get(index)?))
+    }
+
+    /// The newest message of a person.
+    pub fn last_by(&self, author: UserId) -> Option<&Message> {
+        self.messages
+            .iter()
+            .rfind(|message| message.author.id == author && message.kind == MessageKind::Regular)
+    }
+
     fn position(&self, id: MessageId) -> Result<usize, usize> {
         self.messages.binary_search_by_key(&id, |it| it.id)
     }
@@ -199,9 +220,11 @@ impl Timeline {
         // sent it. Then it takes the place of the first unconfirmed copy.
         let copy = (Some(message.author.id) == me)
             .then(|| {
-                self.pending
-                    .iter()
-                    .position(|it| it.error.is_none() && it.content == message.content)
+                self.pending.iter().position(|it| {
+                    it.error.is_none()
+                        && it.content == message.content
+                        && it.files.len() == message.attachments.len()
+                })
             })
             .flatten();
         let old_len = self.len();
@@ -227,7 +250,25 @@ impl Timeline {
         if message.nick.is_none() {
             message.nick = old.nick.take();
         }
+        // Reactions have events of their own.
+        if message.reactions.is_empty() {
+            message.reactions = std::mem::take(&mut old.reactions);
+        }
         *old = message;
+        Some(Splice {
+            range: index..index + 1,
+            count: 1,
+        })
+    }
+
+    pub fn change(&mut self, id: MessageId, change: impl FnOnce(&mut Message)) -> Option<Splice> {
+        // One that arrived too early is changed too, but has no row yet.
+        if let Some(message) = self.early.iter_mut().find(|message| message.id == id) {
+            change(message);
+            return None;
+        }
+        let index = self.position(id).ok()?;
+        change(self.messages.get_mut(index)?);
         Some(Splice {
             range: index..index + 1,
             count: 1,
@@ -244,13 +285,20 @@ impl Timeline {
         })
     }
 
-    pub fn add_pending(&mut self, content: String) -> (PendingId, Splice) {
+    pub fn add_pending(
+        &mut self,
+        content: String,
+        reply_to: Option<Reply>,
+        files: Vec<Upload>,
+    ) -> (PendingId, Splice) {
         let id = PendingId(self.next_pending);
         self.next_pending += 1;
         let index = self.len();
         self.pending.push(Pending {
             id,
             content,
+            reply_to,
+            files,
             error: None,
         });
         let splice = Splice {
@@ -292,22 +340,26 @@ impl Timeline {
             .map(|(_, splice)| splice)
     }
 
-    /// Returns the text to send again.
-    pub fn retry_pending(&mut self, id: PendingId) -> Option<(String, Splice)> {
+    /// Returns what to send again.
+    pub fn retry_pending(&mut self, id: PendingId) -> Option<(Pending, Splice)> {
         self.update_pending(id, None)
     }
 
-    fn update_pending(&mut self, id: PendingId, error: Option<String>) -> Option<(String, Splice)> {
+    fn update_pending(
+        &mut self,
+        id: PendingId,
+        error: Option<String>,
+    ) -> Option<(Pending, Splice)> {
         let index = self.pending_row(id)?;
         let pending = self.pending.get_mut(index)?;
         pending.error = error;
-        let content = pending.content.clone();
+        let pending = pending.clone();
         let row = self.messages.len() + index;
         let splice = Splice {
             range: row..row + 1,
             count: 1,
         };
-        Some((content, splice))
+        Some((pending, splice))
     }
 
     pub fn discard_pending(&mut self, id: PendingId) -> Option<Splice> {
@@ -380,9 +432,9 @@ mod tests {
         check(&mut rows, &timeline, splice);
         let splice = timeline.replace(message(1, 8, "edited"));
         check(&mut rows, &timeline, splice);
-        let (first, splice) = timeline.add_pending("a".into());
+        let (first, splice) = timeline.add_pending("a".into(), None, Vec::new());
         check(&mut rows, &timeline, Some(splice));
-        let (second, splice) = timeline.add_pending("b".into());
+        let (second, splice) = timeline.add_pending("b".into(), None, Vec::new());
         check(&mut rows, &timeline, Some(splice));
         let splice = timeline.insert(message(1, 14, "between"), me);
         check(&mut rows, &timeline, splice);
@@ -402,14 +454,14 @@ mod tests {
         let me = Some(user_id(ME));
         // The event comes before the answer to the request.
         let mut timeline = live(1..1);
-        let (id, _) = timeline.add_pending("hi".into());
+        let (id, _) = timeline.add_pending("hi".into(), None, Vec::new());
         timeline.insert(mine(5, "hi"), me);
         assert_eq!(texts(&timeline), ["hi"]);
         assert_eq!(timeline.confirm_pending(id, mine(5, "hi")), None);
         assert_eq!(texts(&timeline), ["hi"]);
 
         // And the other way round.
-        let (id, _) = timeline.add_pending("again".into());
+        let (id, _) = timeline.add_pending("again".into(), None, Vec::new());
         timeline.confirm_pending(id, mine(6, "again"));
         assert_eq!(timeline.insert(mine(6, "again"), me), None);
         assert_eq!(texts(&timeline), ["hi", "again"]);
@@ -418,13 +470,13 @@ mod tests {
     #[test]
     fn failed_message_can_be_sent_again() {
         let mut timeline = live(1..1);
-        let (id, _) = timeline.add_pending("hi".into());
+        let (id, _) = timeline.add_pending("hi".into(), None, Vec::new());
         timeline.fail_pending(id, "offline".into());
         // The same text written elsewhere is a different message.
         timeline.insert(mine(5, "hi"), Some(user_id(ME)));
         assert_eq!(texts(&timeline), ["hi", "~hi"]);
-        let (text, _) = timeline.retry_pending(id).unwrap();
-        assert_eq!(text, "hi");
+        let (pending, _) = timeline.retry_pending(id).unwrap();
+        assert_eq!(pending.content, "hi");
     }
 
     #[test]

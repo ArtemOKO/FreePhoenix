@@ -6,7 +6,7 @@
 
 use std::{
     collections::HashSet,
-    io,
+    fs, io,
     path::PathBuf,
     sync::{Arc, mpsc as std_mpsc},
     thread,
@@ -14,12 +14,19 @@ use std::{
 };
 
 use async_channel::{Receiver, Sender};
-use freephoenix_api::{ApiError, Rest, Session, Update as ApiUpdate};
+use freephoenix_api::{
+    ApiError, Files, NewFile, NewMessage, Rest, Session, ThreadPage, Update as ApiUpdate,
+};
 use freephoenix_auth::{SecretToken, SignIn, TokenStore, TokenStoreError};
-use freephoenix_model::{ChannelId, Connection, Event, Message};
+use freephoenix_model::{
+    Channel, ChannelId, Connection, Event, GuildId, Member, Message, MessageId, Upload,
+    UploadSource,
+};
 use freephoenix_store::{Cache, CacheError, PendingId};
-use freephoenix_ui::{Bridge, Command, Page, Update};
+use freephoenix_ui::{Bridge, Command, Page, PictureError, Update};
 use tokio::sync::mpsc;
+
+use crate::pictures::Pictures;
 
 /// Messages requested at once.
 const PAGE_SIZE: u16 = 50;
@@ -38,6 +45,7 @@ pub struct Options<S> {
     pub sign_in: S,
     pub tokens: Arc<dyn TokenStore>,
     pub cache_directory: PathBuf,
+    pub files: Files,
 }
 
 /// The running core. It stops when the interface drops its [`Bridge`].
@@ -80,6 +88,11 @@ impl Core {
                     tokens: options.tokens,
                     keyring,
                     cache: open_cache(&options.cache_directory),
+                    pictures: Pictures::new(
+                        options.files,
+                        &options.cache_directory,
+                        updates.clone(),
+                    ),
                     updates,
                     done: done_sender,
                     epoch: 0,
@@ -128,7 +141,13 @@ enum Done {
     TimeToConnect,
     Newest(ChannelId, Result<Vec<Message>, ApiError>),
     Older(ChannelId, Result<Vec<Message>, ApiError>),
-    Sent(ChannelId, PendingId, Result<Message, ApiError>),
+    Sent(ChannelId, PendingId, Result<Message, String>),
+    Edited(MessageId, Result<Message, ApiError>),
+    Deleted(ChannelId, MessageId, Result<(), ApiError>),
+    Reacted(Result<(), ApiError>),
+    Threads(ChannelId, Result<ThreadPage, ApiError>),
+    ThreadCreated(ChannelId, Result<Channel, ApiError>),
+    Members(GuildId, String, Result<Vec<Member>, ApiError>),
     Notice(String),
 }
 
@@ -141,6 +160,7 @@ struct Worker<S> {
     tokens: Arc<dyn TokenStore>,
     keyring: std_mpsc::Sender<KeyringJob>,
     cache: Option<Cache>,
+    pictures: Pictures,
     updates: Sender<Update>,
     done: mpsc::UnboundedSender<(u64, Done)>,
     /// Grows when the account changes: older results belong to nobody.
@@ -278,6 +298,7 @@ impl<S: SignIn + 'static> Worker<S> {
             Command::SignOut => {
                 self.delete_token();
                 self.with_cache(Cache::clear);
+                self.pictures.clear();
                 self.sign_out(None).await
             }
             Command::LoadNewest(channel) => self.load_newest(channel).await,
@@ -297,15 +318,117 @@ impl<S: SignIn + 'static> Worker<S> {
                 channel,
                 pending,
                 content,
+                reply_to,
+                files,
             } => {
                 let Some(rest) = self.rest() else {
-                    return self.sent(channel, pending, Err(ApiError::Network)).await;
+                    let error = ApiError::Network.to_string();
+                    return self.sent(channel, pending, Err(error)).await;
                 };
                 self.spawn(async move {
-                    Done::Sent(channel, pending, rest.send_message(channel, content).await)
+                    let result = match read_files(files).await {
+                        Ok(files) => {
+                            let message = NewMessage {
+                                content,
+                                reply_to,
+                                files,
+                            };
+                            let result = rest.send_message(channel, message).await;
+                            result.map_err(|error| error.to_string())
+                        }
+                        Err(error) => Err(error),
+                    };
+                    Done::Sent(channel, pending, result)
                 });
                 Ok(())
             }
+            Command::Edit {
+                channel,
+                message,
+                content,
+            } => {
+                let Some(rest) = self.rest() else {
+                    return self.edited(message, Err(ApiError::Network)).await;
+                };
+                self.spawn(async move {
+                    let result = rest.edit_message(channel, message, content).await;
+                    Done::Edited(message, result)
+                });
+                Ok(())
+            }
+            Command::Delete { channel, message } => {
+                let Some(rest) = self.rest() else {
+                    return self.deleted(channel, message, Err(ApiError::Network)).await;
+                };
+                self.spawn(async move {
+                    let result = rest.delete_message(channel, message).await;
+                    Done::Deleted(channel, message, result)
+                });
+                Ok(())
+            }
+            Command::React {
+                channel,
+                message,
+                emoji,
+                add,
+            } => {
+                let Some(rest) = self.rest() else {
+                    return self.reacted(Err(ApiError::Network)).await;
+                };
+                self.spawn(
+                    async move { Done::Reacted(rest.react(channel, message, emoji, add).await) },
+                );
+                Ok(())
+            }
+            Command::Typing(channel) => {
+                if let Some(rest) = self.rest() {
+                    tokio::spawn(async move {
+                        if let Err(error) = rest.start_typing(channel).await {
+                            tracing::debug!(%error, "cannot say that the user is writing");
+                        }
+                    });
+                }
+                Ok(())
+            }
+            Command::LoadThreads { channel, before_ms } => {
+                let Some(rest) = self.rest() else {
+                    return self.threads_loaded(channel, Err(ApiError::Network)).await;
+                };
+                self.spawn(async move {
+                    Done::Threads(channel, rest.archived_threads(channel, before_ms).await)
+                });
+                Ok(())
+            }
+            Command::CreateThread {
+                channel,
+                name,
+                start,
+            } => {
+                let Some(rest) = self.rest() else {
+                    return self.thread_created(channel, Err(ApiError::Network)).await;
+                };
+                self.spawn(async move {
+                    let result = rest.create_thread(channel, name, start).await;
+                    Done::ThreadCreated(channel, result)
+                });
+                Ok(())
+            }
+            Command::FindMembers { guild, name } => {
+                if let Some(rest) = self.rest() {
+                    self.spawn(async move {
+                        let result = rest.find_members(guild, name.clone()).await;
+                        Done::Members(guild, name, result)
+                    });
+                }
+                Ok(())
+            }
+            Command::LoadPicture(id) => match self.pictures.load(id) {
+                Some(id) => {
+                    let result = Err(PictureError::Dropped);
+                    self.send(Update::Picture { id, result }).await
+                }
+                None => Ok(()),
+            },
         }
     }
 
@@ -379,6 +502,24 @@ impl<S: SignIn + 'static> Worker<S> {
             }
             Done::Older(channel, result) => self.older_loaded(channel, result).await,
             Done::Sent(channel, pending, result) => self.sent(channel, pending, result).await,
+            Done::Edited(message, result) => self.edited(message, result).await,
+            Done::Deleted(channel, message, result) => self.deleted(channel, message, result).await,
+            Done::Reacted(result) => self.reacted(result).await,
+            Done::Threads(channel, result) => self.threads_loaded(channel, result).await,
+            Done::ThreadCreated(channel, result) => self.thread_created(channel, result).await,
+            Done::Members(guild, name, result) => {
+                // The people who write in the channel are offered anyway.
+                let members = result.unwrap_or_else(|error| {
+                    tracing::debug!(%error, "cannot search for members");
+                    Vec::new()
+                });
+                self.send(Update::Members {
+                    guild,
+                    name,
+                    members,
+                })
+                .await
+            }
             Done::Notice(text) => self.send(Update::Notice(text)).await,
         }
     }
@@ -386,7 +527,9 @@ impl<S: SignIn + 'static> Worker<S> {
     async fn connected(&mut self, session: Session, typed: Option<Typed>) -> Result<(), Stopped> {
         tracing::info!("signed in");
         let me = session.me.clone();
-        self.with_cache(|cache| cache.set_account(&me));
+        if self.with_cache(|cache| cache.set_account(&me)) == Some(true) {
+            self.pictures.clear();
+        }
         self.drop_session();
         self.session = Some(session);
         match typed {
@@ -422,15 +565,102 @@ impl<S: SignIn + 'static> Worker<S> {
         &self,
         channel: ChannelId,
         pending: PendingId,
-        result: Result<Message, ApiError>,
+        result: Result<Message, String>,
     ) -> Result<(), Stopped> {
-        let result = result.map(Box::new).map_err(|error| error.to_string());
+        let result = result.map(Box::new);
         self.send(Update::Sent {
             channel,
             pending,
             result,
         })
         .await
+    }
+
+    async fn edited(
+        &mut self,
+        message: MessageId,
+        result: Result<Message, ApiError>,
+    ) -> Result<(), Stopped> {
+        let result = match result {
+            Ok(message) => {
+                self.on_event(Event::MessageChanged(Box::new(message)))
+                    .await?;
+                Ok(())
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        self.send(Update::Edited { message, result }).await
+    }
+
+    async fn deleted(
+        &mut self,
+        channel: ChannelId,
+        message: MessageId,
+        result: Result<(), ApiError>,
+    ) -> Result<(), Stopped> {
+        match result {
+            // The gateway says the same, but it can be late or disconnected.
+            Ok(()) => {
+                self.on_event(Event::MessagesRemoved {
+                    channel,
+                    messages: vec![message],
+                })
+                .await
+            }
+            Err(error) => {
+                self.send(Update::Notice(format!(
+                    "The message was not deleted: {error}."
+                )))
+                .await
+            }
+        }
+    }
+
+    async fn reacted(&self, result: Result<(), ApiError>) -> Result<(), Stopped> {
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let text = format!("The reaction was not changed: {error}.");
+                self.send(Update::Notice(text)).await
+            }
+        }
+    }
+
+    async fn threads_loaded(
+        &self,
+        channel: ChannelId,
+        result: Result<ThreadPage, ApiError>,
+    ) -> Result<(), Stopped> {
+        let result = result
+            .map(|page| freephoenix_ui::ThreadPage {
+                threads: page.threads,
+                has_more: page.has_more,
+            })
+            .map_err(|error| error.to_string());
+        self.send(Update::Threads { channel, result }).await
+    }
+
+    async fn thread_created(
+        &mut self,
+        channel: ChannelId,
+        result: Result<Channel, ApiError>,
+    ) -> Result<(), Stopped> {
+        let result = match result {
+            Ok(thread) => {
+                let id = thread.id;
+                self.on_event(Event::ChannelChanged(thread)).await?;
+                Ok(id)
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        self.send(Update::ThreadCreated { channel, result }).await
+    }
+
+    async fn on_event(&mut self, event: Event) -> Result<(), Stopped> {
+        let live = std::mem::take(&mut self.live);
+        self.with_cache(|cache| cache.apply(&event, |channel| live.contains(&channel)));
+        self.live = live;
+        self.send(Update::Event(event)).await
     }
 
     async fn on_api_update(&mut self, update: Option<ApiUpdate>) -> Result<(), Stopped> {
@@ -441,10 +671,7 @@ impl<S: SignIn + 'static> Worker<S> {
                     self.retry_delay = FIRST_RETRY_DELAY;
                     self.live.clear();
                 }
-                let live = std::mem::take(&mut self.live);
-                self.with_cache(|cache| cache.apply(&event, |channel| live.contains(&channel)));
-                self.live = live;
-                self.send(Update::Event(event)).await
+                self.on_event(event).await
             }
             Some(ApiUpdate::MessageContentDenied) => {
                 self.send(Update::Notice(
@@ -476,6 +703,25 @@ impl<S: SignIn + 'static> Worker<S> {
             }
         }
     }
+}
+
+/// Errors are texts for the user.
+async fn read_files(files: Vec<Upload>) -> Result<Vec<NewFile>, String> {
+    let read = |file: Upload| {
+        let bytes = match file.source {
+            UploadSource::File(path) => {
+                fs::read(path).map_err(|error| format!("cannot read {}: {error}", file.name))?
+            }
+            UploadSource::Bytes(bytes) => bytes.to_vec(),
+        };
+        Ok(NewFile {
+            name: file.name,
+            bytes,
+        })
+    };
+    tokio::task::spawn_blocking(move || files.into_iter().map(read).collect())
+        .await
+        .unwrap_or_else(|_| Err("the files cannot be read".to_owned()))
 }
 
 /// Waits forever without a session, so that the main loop waits for the rest.

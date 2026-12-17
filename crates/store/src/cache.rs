@@ -7,7 +7,7 @@ use crate::{Change, State};
 
 /// Grows when the tables or the stored types change. Older files are deleted:
 /// Discord still has everything in them.
-const VERSION: i64 = 1;
+const VERSION: i64 = 5;
 
 const FILE: &str = "cache.sqlite3";
 
@@ -104,9 +104,11 @@ impl Cache {
         }))
     }
 
-    /// Remembers whose data this is. Data of another account is deleted.
-    pub fn set_account(&mut self, me: &User) -> Result<(), CacheError> {
-        if self.load_account()?.is_some_and(|old| old.id != me.id) {
+    /// Remembers whose data this is. Data of another account is deleted, then
+    /// the result is `true`.
+    pub fn set_account(&mut self, me: &User) -> Result<bool, CacheError> {
+        let is_other = self.load_account()?.is_some_and(|old| old.id != me.id);
+        if is_other {
             self.clear()?;
         }
         let transaction = self.db.transaction()?;
@@ -116,7 +118,7 @@ impl Cache {
             [serde_json::to_string(me)?],
         )?;
         transaction.commit()?;
-        Ok(())
+        Ok(is_other)
     }
 
     /// Deletes everything, for signing out.
@@ -165,7 +167,7 @@ impl Cache {
         live: impl Fn(ChannelId) -> bool,
     ) -> Result<(), CacheError> {
         match event {
-            Event::Connection(_) => {}
+            Event::Connection(_) | Event::Typing { .. } => {}
             Event::SessionStarted { me, guilds } => {
                 self.set_account(me)?;
                 let stored = self.load()?.map(|it| it.guilds).unwrap_or_default();
@@ -179,10 +181,12 @@ impl Cache {
                     self.remove_guild(&guild)?;
                 }
             }
-            Event::GuildRenamed { guild: id, .. }
+            Event::GuildChanged { guild: id, .. }
+            | Event::GuildEmojisChanged { guild: id, .. }
             | Event::MyRolesChanged { guild: id, .. }
             | Event::RoleChanged { guild: id, .. }
             | Event::RoleRemoved { guild: id, .. }
+            | Event::ThreadsSynced { guild: id, .. }
             | Event::ChannelChanged(Channel { guild: id, .. })
             | Event::ChannelRemoved { guild: id, .. } => {
                 if let Event::ChannelRemoved { channel, .. } = event {
@@ -206,14 +210,25 @@ impl Cache {
                         .execute(params![key(message.channel.get()), MESSAGES_PER_CHANNEL])?;
                 }
             }
-            Event::MessageChanged(message) => {
-                self.db
-                    .prepare_cached("UPDATE messages SET data = ?3 WHERE channel = ?1 AND id = ?2")?
-                    .execute(params![
-                        key(message.channel.get()),
-                        key(message.id.get()),
-                        serde_json::to_string(message)?
-                    ])?;
+            Event::MessageChanged(message) => self.update_message(message)?,
+            Event::ReactionAdded {
+                channel,
+                message,
+                emoji,
+                by_me,
+            } => self.change_message(*channel, *message, |it| it.add_reaction(emoji, *by_me))?,
+            Event::ReactionRemoved {
+                channel,
+                message,
+                emoji,
+                by_me,
+            } => self.change_message(*channel, *message, |it| it.remove_reaction(emoji, *by_me))?,
+            Event::ReactionsCleared {
+                channel,
+                message,
+                emoji,
+            } => {
+                self.change_message(*channel, *message, |it| it.clear_reactions(emoji.as_ref()))?
             }
             Event::MessagesRemoved { channel, messages } => {
                 let transaction = self.db.transaction()?;
@@ -222,6 +237,37 @@ impl Cache {
                 }
                 transaction.commit()?;
             }
+        }
+        Ok(())
+    }
+
+    /// Does nothing if the message is not stored.
+    fn update_message(&self, message: &Message) -> Result<(), CacheError> {
+        self.db
+            .prepare_cached("UPDATE messages SET data = ?3 WHERE channel = ?1 AND id = ?2")?
+            .execute(params![
+                key(message.channel.get()),
+                key(message.id.get()),
+                serde_json::to_string(message)?
+            ])?;
+        Ok(())
+    }
+
+    fn change_message(
+        &self,
+        channel: ChannelId,
+        id: MessageId,
+        change: impl FnOnce(&mut Message),
+    ) -> Result<(), CacheError> {
+        let data: Option<String> = self
+            .db
+            .prepare_cached("SELECT data FROM messages WHERE channel = ?1 AND id = ?2")?
+            .query_row([key(channel.get()), key(id.get())], |row| row.get(0))
+            .optional()?;
+        if let Some(data) = data {
+            let mut message = serde_json::from_str(&data)?;
+            change(&mut message);
+            self.update_message(&message)?;
         }
         Ok(())
     }
@@ -330,10 +376,12 @@ mod tests {
             cache
                 .apply(&Event::GuildAvailable(Box::new(guild.clone())), |_| false)
                 .unwrap();
-            let renamed = Event::GuildRenamed {
+            let renamed = Event::GuildChanged {
                 guild: guild.id,
                 name: "New name".into(),
                 owner: guild.owner,
+                icon: None,
+                upload_limit: guild.upload_limit,
             };
             cache.apply(&renamed, |_| false).unwrap();
             cache

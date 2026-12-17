@@ -17,12 +17,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use freephoenix_media::Bitmap;
 use freephoenix_model::{
-    Channel, ChannelId, ChannelKind, Guild, GuildId, Message, MessageId, MessageKind, Permissions,
-    Role, User, UserId,
+    Attachment, Channel, ChannelId, ChannelKind, Embed, Guild, GuildId, Message, MessageId,
+    MessageKind, Permissions, Picture, PictureKind, Reply, ReplyPreview, Role, User, UserId,
 };
 use freephoenix_platform::exit_without_handlers;
-use freephoenix_ui::{Bridge, Command, Page, Shell, Update};
+use freephoenix_ui::{Bridge, Command, Page, PictureId, Shell, Update};
 use gpui_kit::{prelude::*, *};
 
 const MESSAGES: u64 = 10_000;
@@ -56,6 +57,11 @@ fn main() -> ExitCode {
                 while let Ok(request) = requests.recv().await {
                     if let Command::LoadOlder { .. } = request {
                         reached.store(true, Ordering::Relaxed);
+                    }
+                    if let Command::LoadPicture(id) = &request {
+                        let result = Ok(bitmap(id));
+                        let id = id.clone();
+                        let _ = answers.send(Update::Picture { id, result }).await;
                     }
                     if let Command::LoadNewest(channel) = request {
                         let messages = (1..=MESSAGES).filter_map(message).collect();
@@ -172,12 +178,72 @@ fn turn_wheel(mut run: Run, window: &mut Window) {
     window.refresh();
 }
 
+/// A picture of the wanted size, with other colors for every address.
+fn bitmap(id: &PictureId) -> Bitmap {
+    let shade = id
+        .url
+        .bytes()
+        .fold(0_u8, |sum, it| sum.wrapping_mul(31) ^ it);
+    let pixel = |index: u32| {
+        [
+            (index % id.width) as u8,
+            shade,
+            (index / id.width) as u8,
+            255,
+        ]
+    };
+    Bitmap {
+        width: id.width,
+        height: id.height,
+        pixels: (0..id.width * id.height).flat_map(pixel).collect(),
+    }
+}
+
+fn picture(name: &str, width: u32, height: u32) -> Picture {
+    Picture {
+        url: format!("https://media.discordapp.net/{name}.png"),
+        width,
+        height,
+        kind: PictureKind::Still,
+    }
+}
+
+/// Every tenth message has a picture of its own.
+fn attachments(index: u64) -> Vec<Attachment> {
+    if !index.is_multiple_of(10) {
+        return Vec::new();
+    }
+    vec![Attachment {
+        file_name: "picture.png".to_owned(),
+        size: 100_000,
+        url: String::new(),
+        description: None,
+        picture: Some(picture(&index.to_string(), 1600, 900)),
+        spoiler: false,
+    }]
+}
+
+/// Every 25th message has a card with a small picture.
+fn embeds(index: u64) -> Vec<Embed> {
+    if !index.is_multiple_of(25) {
+        return Vec::new();
+    }
+    vec![Embed {
+        title: Some("The preview of a link".to_owned()),
+        url: Some("https://example.com".to_owned()),
+        description: Some("A few **words** about the page.".to_owned()),
+        thumbnail: Some(picture(&format!("small-{index}"), 80, 80)),
+        ..Embed::default()
+    }]
+}
+
 fn user(id: u64, name: &str) -> Option<User> {
     Some(User {
         id: UserId::new(id)?,
         name: name.to_owned(),
         global_name: None,
         bot: false,
+        avatar: Some(format!("https://cdn.discordapp.com/avatars/{id}/a.webp")),
     })
 }
 
@@ -192,32 +258,43 @@ fn account() -> Option<(User, Guild)> {
         position: 0,
         parent: None,
         overwrites: Vec::new(),
+        thread: None,
     };
     let guild = Guild {
         id: guild,
         name: "Measurement".to_owned(),
         owner: UserId::new(2)?,
+        icon: None,
+        upload_limit: 0,
         roles: vec![Role {
             id: guild.everyone_role(),
             name: "@everyone".to_owned(),
             permissions: Permissions::ALL,
+            mentionable: false,
         }],
         channels: vec![channel],
         my_roles: Vec::new(),
+        emojis: Vec::new(),
     };
     Some((user(1, "me")?, guild))
 }
 
-/// Short and long texts, several people, Cyrillic and emoji.
+/// Short and long texts, several people, Cyrillic, emoji, markdown, replies and
+/// pictures.
 fn message(index: u64) -> Option<Message> {
-    let content = match index % 5 {
+    let content = match index % 7 {
         0 => format!("Message {index} 🔥"),
         1 => "A sentence of usual length, as people write them in a chat.".to_owned(),
         2 => format!("{index}: ") + &"довольно длинный текст, ".repeat(15),
         3 => "First line\nSecond line\nThird line".to_owned(),
+        4 => {
+            "**Bold**, *italic*, `code`, ||spoiler||, <@2> and https://example.com/page".to_owned()
+        }
+        5 => "- one\n- two\n> quote\n```rust\nfn main() {}\n```".to_owned(),
         _ => "ok".to_owned(),
     };
     Some(Message {
+        thread: None,
         id: MessageId::new(index)?,
         channel: ChannelId::new(10)?,
         author: user(2 + index / 3 % 4, "person")?,
@@ -226,9 +303,23 @@ fn message(index: u64) -> Option<Message> {
         content,
         sent_at_ms: 1_767_225_600_000 + index as i64 * 60_000,
         edited: false,
-        attachments: Vec::new(),
+        attachments: attachments(index),
         stickers: Vec::new(),
-        embed_count: 0,
-        reply_to: None,
+        reactions: Vec::new(),
+        embeds: embeds(index),
+        reply_to: index
+            .is_multiple_of(11)
+            .then(|| MessageId::new(index - 5))
+            .flatten()
+            .map(|message| Reply {
+                message,
+                preview: Some(ReplyPreview {
+                    author_name: "person".to_owned(),
+                    content: "**The** text that is answered".to_owned(),
+                }),
+            }),
+        mentions: Vec::new(),
+        mentioned_roles: Vec::new(),
+        mentions_everyone: false,
     })
 }

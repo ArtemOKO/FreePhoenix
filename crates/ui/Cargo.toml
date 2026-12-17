@@ -14,10 +14,13 @@ workspace = true
 
 [dependencies]
 async-channel.workspace = true
+emojis.workspace = true
 freephoenix-auth.workspace = true
+freephoenix-media.workspace = true
 freephoenix-model.workspace = true
 freephoenix-store.workspace = true
 gpui-kit.workspace = true
+image.workspace = true
 jiff.workspace = true
 
 [dev-dependencies]

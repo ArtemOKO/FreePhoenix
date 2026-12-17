@@ -1,29 +1,52 @@
 //! Connects with a bot token, the way Discord allows for other clients.
 
-use std::sync::{Arc, Once};
+use std::{sync::Arc, time::Duration};
 
-use freephoenix_model::{ChannelId, Connection, Event, Message, MessageId, User};
+use freephoenix_model::{
+    Channel, ChannelId, Connection, Emoji, Event, GuildId, Member, Message, MessageId, ThreadStart,
+    User,
+};
 use futures_util::{FutureExt, future::BoxFuture};
 use tokio::sync::mpsc;
 use twilight_gateway::{
     ConfigBuilder, EventTypeFlags, Intents, Shard, ShardId, ShardState, StreamExt as _,
     error::ReceiveMessageErrorType,
 };
-use twilight_http::Client;
-use twilight_model::gateway::{CloseCode, event::Event as RawEvent};
+use twilight_http::{Client, request::channel::reaction::RequestReactionType};
+use twilight_http_ratelimiting::RateLimiter;
+use twilight_model::{
+    gateway::{CloseCode, event::Event as RawEvent},
+    http::attachment::Attachment,
+    util::Timestamp,
+};
 
-use crate::{ApiError, Endpoints, MAX_PAGE, Rest, Session, Update, convert};
+use crate::{
+    ApiError, Endpoints, MAX_PAGE, NewFile, NewMessage, Rest, Session, ThreadPage, Update, convert,
+    crypto,
+};
 
 /// Enough for a burst of servers at the start. When the reader is slower, the
 /// gateway waits for it.
 const UPDATE_BUFFER: usize = 256;
+
+/// Suggestions for a mention.
+const FOUND_MEMBERS: u16 = 10;
+
+const ARCHIVED_THREADS: u64 = 50;
+
+/// A large file over a slow connection takes its time.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// twilight doubles the delay after each failed attempt up to four minutes.
 /// After this many we start over, so that the client is back soon after the
 /// network is.
 const MAX_RECONNECT_ATTEMPTS: u8 = 5;
 
-const INTENTS: Intents = Intents::GUILDS.union(Intents::GUILD_MESSAGES);
+const INTENTS: Intents = Intents::GUILDS
+    .union(Intents::GUILD_MESSAGES)
+    .union(Intents::GUILD_EMOJIS_AND_STICKERS)
+    .union(Intents::GUILD_MESSAGE_REACTIONS)
+    .union(Intents::GUILD_MESSAGE_TYPING);
 
 const WANTED_EVENTS: EventTypeFlags = EventTypeFlags::READY
     .union(EventTypeFlags::RESUMED)
@@ -40,7 +63,17 @@ const WANTED_EVENTS: EventTypeFlags = EventTypeFlags::READY
     .union(EventTypeFlags::MESSAGE_CREATE)
     .union(EventTypeFlags::MESSAGE_UPDATE)
     .union(EventTypeFlags::MESSAGE_DELETE)
-    .union(EventTypeFlags::MESSAGE_DELETE_BULK);
+    .union(EventTypeFlags::MESSAGE_DELETE_BULK)
+    .union(EventTypeFlags::GUILD_EMOJIS_UPDATE)
+    .union(EventTypeFlags::REACTION_ADD)
+    .union(EventTypeFlags::REACTION_REMOVE)
+    .union(EventTypeFlags::REACTION_REMOVE_ALL)
+    .union(EventTypeFlags::REACTION_REMOVE_EMOJI)
+    .union(EventTypeFlags::TYPING_START)
+    .union(EventTypeFlags::THREAD_CREATE)
+    .union(EventTypeFlags::THREAD_UPDATE)
+    .union(EventTypeFlags::THREAD_DELETE)
+    .union(EventTypeFlags::THREAD_LIST_SYNC);
 
 /// Checks the token and starts receiving events.
 ///
@@ -48,13 +81,21 @@ const WANTED_EVENTS: EventTypeFlags = EventTypeFlags::READY
 /// the live connection is still being made then and reports through
 /// [`Session::updates`].
 pub async fn connect(token: &str, endpoints: &Endpoints) -> Result<Session, ApiError> {
-    install_crypto_provider();
+    crypto::install_provider();
 
-    let mut client = Client::builder().token(token.to_owned());
-    if let Some(host) = &endpoints.rest {
-        client = client.proxy(host.clone(), true);
-    }
-    let client = Arc::new(client.build());
+    // Both clients have to count their requests together.
+    let limiter = RateLimiter::default();
+    let new_client = || {
+        let client = Client::builder()
+            .token(token.to_owned())
+            .ratelimiter(Some(limiter.clone()));
+        match &endpoints.rest {
+            Some(host) => client.proxy(host.clone(), true),
+            None => client,
+        }
+    };
+    let client = Arc::new(new_client().build());
+    let upload_client = new_client().timeout(UPLOAD_TIMEOUT).build();
     let me = convert::current_user(&client.current_user().await?.model().await?);
 
     let (sender, updates) = mpsc::channel(UPDATE_BUFFER);
@@ -66,27 +107,37 @@ pub async fn connect(token: &str, endpoints: &Endpoints) -> Result<Session, ApiE
     ));
     Ok(Session {
         me,
-        rest: Arc::new(BotRest { client }),
+        rest: Arc::new(BotRest {
+            client,
+            upload_client,
+        }),
         updates,
     })
 }
 
-/// rustls cannot choose between its implementations when a program contains
-/// several, so it has to be told once.
-///
-/// `ring` is marked as deprecated for having no post-quantum key exchange. The
-/// alternative, aws-lc, is a large C library with its own build tools.
-#[allow(deprecated)]
-fn install_crypto_provider() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // Fails only if one is installed already, which is just as good.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+/// Discord accepts only these letters, like twilight.
+fn ascii_name(name: &str) -> String {
+    let is_allowed = |it: char| it.is_ascii_alphanumeric() || matches!(it, '.' | '-' | '_');
+    name.chars()
+        .map(|it| if is_allowed(it) { it } else { '_' })
+        .collect()
+}
+
+fn attachment((index, file): (usize, NewFile)) -> Attachment {
+    let name = ascii_name(&file.name);
+    let title = (name != file.name).then(|| {
+        let stem = file.name.rsplit_once('.').map(|(stem, _)| stem);
+        stem.unwrap_or(&file.name).to_owned()
     });
+    let mut attachment = Attachment::from_bytes(name, file.bytes, index as u64);
+    attachment.title = title;
+    attachment
 }
 
 struct BotRest {
     client: Arc<Client>,
+    /// The same, but it waits longer.
+    upload_client: Client,
 }
 
 impl Rest for BotRest {
@@ -113,15 +164,173 @@ impl Rest for BotRest {
     fn send_message(
         &self,
         channel: ChannelId,
+        message: NewMessage,
+    ) -> BoxFuture<'_, Result<Message, ApiError>> {
+        async move {
+            let files: Vec<_> = message
+                .files
+                .into_iter()
+                .enumerate()
+                .map(attachment)
+                .collect();
+            let client = match files.is_empty() {
+                true => &self.client,
+                false => &self.upload_client,
+            };
+            let mut request = client
+                .create_message(convert::id(channel.0))
+                .attachments(&files);
+            if !message.content.is_empty() {
+                request = request.content(&message.content);
+            }
+            if let Some(original) = message.reply_to {
+                request = request.reply(convert::id(original.0));
+            }
+            Ok(convert::message(request.await?.model().await?))
+        }
+        .boxed()
+    }
+
+    fn edit_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
         content: String,
     ) -> BoxFuture<'_, Result<Message, ApiError>> {
         async move {
             let response = self
                 .client
-                .create_message(convert::id(channel.0))
-                .content(&content)
+                .update_message(convert::id(channel.0), convert::id(message.0))
+                .content(Some(&content))
                 .await?;
             Ok(convert::message(response.model().await?))
+        }
+        .boxed()
+    }
+
+    fn delete_message(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        async move {
+            self.client
+                .delete_message(convert::id(channel.0), convert::id(message.0))
+                .await?;
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn react(
+        &self,
+        channel: ChannelId,
+        message: MessageId,
+        emoji: Emoji,
+        add: bool,
+    ) -> BoxFuture<'_, Result<(), ApiError>> {
+        async move {
+            let emoji = match &emoji {
+                Emoji::Unicode(name) => RequestReactionType::Unicode { name },
+                Emoji::Custom { id, name, .. } => RequestReactionType::Custom {
+                    id: convert::id(id.0),
+                    name: Some(name),
+                },
+            };
+            let (channel, message) = (convert::id(channel.0), convert::id(message.0));
+            if add {
+                self.client
+                    .create_reaction(channel, message, &emoji)
+                    .await?;
+            } else {
+                self.client
+                    .delete_current_user_reaction(channel, message, &emoji)
+                    .await?;
+            }
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn start_typing(&self, channel: ChannelId) -> BoxFuture<'_, Result<(), ApiError>> {
+        async move {
+            self.client
+                .create_typing_trigger(convert::id(channel.0))
+                .await?;
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn create_thread(
+        &self,
+        channel: ChannelId,
+        name: String,
+        start: ThreadStart,
+    ) -> BoxFuture<'_, Result<Channel, ApiError>> {
+        async move {
+            let parent = convert::id(channel.0);
+            let thread = match start {
+                ThreadStart::Message(message) => {
+                    self.client
+                        .create_thread_from_message(parent, convert::id(message.0), &name)
+                        .await?
+                        .model()
+                        .await?
+                }
+                ThreadStart::Post(text) => {
+                    let request = self.client.create_forum_thread(parent, &name);
+                    let post = request.message().content(&text).await?;
+                    post.model().await?.channel
+                }
+            };
+            convert::thread(thread)
+                .ok_or_else(|| ApiError::Unexpected("the thread has no server".to_owned()))
+        }
+        .boxed()
+    }
+
+    fn archived_threads(
+        &self,
+        channel: ChannelId,
+        before_ms: Option<i64>,
+    ) -> BoxFuture<'_, Result<ThreadPage, ApiError>> {
+        async move {
+            let before = before_ms
+                .and_then(|time| Timestamp::from_micros(time * 1000).ok())
+                .map(|time| time.iso_8601().to_string());
+            let mut request = self
+                .client
+                .public_archived_threads(convert::id(channel.0))
+                .limit(ARCHIVED_THREADS);
+            if let Some(before) = &before {
+                request = request.before(before);
+            }
+            let page = request.await?.model().await?;
+            Ok(ThreadPage {
+                has_more: page.has_more.unwrap_or_default(),
+                threads: page
+                    .threads
+                    .into_iter()
+                    .filter_map(convert::thread)
+                    .collect(),
+            })
+        }
+        .boxed()
+    }
+
+    fn find_members(
+        &self,
+        guild: GuildId,
+        name: String,
+    ) -> BoxFuture<'_, Result<Vec<Member>, ApiError>> {
+        async move {
+            let request = self
+                .client
+                .search_guild_members(convert::id(guild.0), &name)
+                .limit(FOUND_MEMBERS);
+            let members = request.await?.models().await?;
+            Ok(members.into_iter().map(convert::member).collect())
         }
         .boxed()
     }
