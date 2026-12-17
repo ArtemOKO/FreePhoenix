@@ -9,8 +9,9 @@ use image::{Frame, RgbaImage};
 use crate::{Bridge, Command, PictureError, PictureId, format, theme::Tokens};
 
 /// Memory for pictures that are not on the screen. GPUI keeps another copy for
-/// the graphics card.
-const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+/// the graphics card, so they take more than twice as much. What is dropped
+/// comes back from the disk.
+const MEMORY_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Shared by all views of the main window.
 #[derive(Clone)]
