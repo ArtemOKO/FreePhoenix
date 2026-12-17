@@ -52,18 +52,22 @@ Limits to know about:
 - [x] Markdown, names in mentions, spoilers, links (checked in the demo on Linux)
 - [x] Replies, jumping to the original, editing, deleting (the same)
 - [x] The two above on Arch (checked by the maintainer, 2026-12-17)
-- [ ] The same on Windows 10
 - [x] Pictures, avatars, files and embeds, loaded and decoded off the interface
   thread (checked in the demo on Linux)
-- [ ] Sending files: written, checked only by tests. The system window to choose
-  files, pasting and dropping still have to be tried by hand
-- [ ] Pictures and files with a real bot, on Linux and on Windows 10
+- [x] Sending files
 - [x] Reactions, emoji of fonts and of the server with a list to choose from,
   stickers, typing indicator (checked in the demo on Linux; choosing a reaction
   from the list only by a test)
-- [ ] The same with a real bot, on Linux and on Windows 10
-- [ ] Choosing a person, role or channel while writing a mention
-- [ ] Threads and forums
+- [x] Pictures, files, sending files, reactions, emoji, stickers and typing with a
+  real bot on Arch (checked by the maintainer, 2026-12-17)
+- [x] Choosing a person, role or channel while writing a mention (checked in the
+  demo on Linux)
+- [x] Threads and forums: reading, old ones, creating (checked in the demo on Linux)
+- [ ] Mentions, threads and forums with a real bot on Arch
+- [ ] All of stage 2 on Windows 10
+- [ ] Emoji that look like Discord's on every system: bundled Twemoji pictures
+  (CC-BY 4.0, needs a notice), never Discord's files. A step of its own
+- [ ] Memory with pictures: up to 386 MB was measured, the cause is not known
 - [ ] Scrolling measured again with pictures on a computer that does nothing else
 
 How it fits together: `model::markup` parses a text into blocks and spans without
@@ -83,8 +87,23 @@ Emoji of servers: the text keeps a place of two wide spaces, and the picture is
 painted over it (`ui::rich_text`). Who is writing is kept by the view for ten
 seconds and never stored; our own writing is reported at most every eight seconds.
 
+Mentions: the field keeps Discord's code, for example `<@123>`, and shows the name
+as one piece (`InlineToken` of the component library). The list offers the authors
+of the loaded messages at once and asks the server after a short pause.
+
+Threads are channels with `Channel::thread` and live in the list of the server.
+Discord sends the active ones with the server; archived ones are asked for when the
+list of threads opens, and are kept only in memory. A thread takes its permissions
+from its channel. A forum is a channel whose view is that list, and the field
+writes a new post there.
+
 Limits to know about:
 
+- Posts cannot get files or tags from here yet. A forum that demands a tag refuses
+  new posts with an error.
+- Private threads, joining, leaving, renaming and closing threads are not there.
+- Under a channel up to five active threads are listed, the others are behind
+  "Threads".
 - The list offers only the emoji of the open server. Their animations and the ones
   of stickers do not move, and stickers in the Lottie format show only their name.
 - Emoji are found by their English names only.

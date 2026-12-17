@@ -13,8 +13,8 @@ no web interface: the window is drawn on the GPU with
 Early development. You can sign in with the token of a bot, read the text
 channels of its servers with their history, send messages and see new ones as
 they arrive. Markdown, replies, editing, deleting, pictures, files, embeds,
-reactions and emoji are being tested; threads, forums and the rest come next.
-Voice and direct messages do not work yet.
+reactions, emoji, threads and forums are being tested. Voice and direct messages do
+not work yet.
 
 - [Roadmap](docs/ROADMAP.md)
 - [Feature parity with Discord](docs/PARITY.md)
