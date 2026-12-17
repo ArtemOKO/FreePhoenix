@@ -54,7 +54,9 @@ try {
     Send 'key escape', $field, 'type Привет @'; Save-Screen '05-mentions'
     Send 'key enter', 'key enter'; Save-Screen '06-sent'
 
-    Set-Clipboard -Path $file
+    $files = [System.Collections.Specialized.StringCollection]::new()
+    $null = $files.Add($file)
+    [System.Windows.Forms.Clipboard]::SetFileDropList($files)
     Send $field, 'key ctrl-v'; Save-Screen '07-pasted-file'
     Send 'key enter'
     $picture = [System.Drawing.Image]::FromFile((Join-Path $Output '02-pictures.png'))
