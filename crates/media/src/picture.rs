@@ -1,6 +1,6 @@
 use std::{fmt, io::Cursor};
 
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, imageops::FilterType};
 
 /// Larger pictures are not opened: a small file can claim to be huge.
 const MAX_SIDE: u32 = 8192;
@@ -25,9 +25,7 @@ impl fmt::Debug for Bitmap {
 #[error("cannot decode the picture: {0}")]
 pub struct DecodeError(#[from] image::ImageError);
 
-/// Decodes the first frame of a GIF, JPEG, PNG or WebP file. The result is made
-/// smaller until it fits into the box, but never larger.
-pub fn decode(bytes: &[u8], max_width: u32, max_height: u32) -> Result<Bitmap, DecodeError> {
+fn open(bytes: &[u8]) -> Result<DynamicImage, DecodeError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(image::ImageError::IoError)?;
@@ -42,6 +40,20 @@ pub fn decode(bytes: &[u8], max_width: u32, max_height: u32) -> Result<Bitmap, D
     let orientation = decoder.orientation()?;
     let mut picture = DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
+    Ok(picture)
+}
+
+/// Turns a picture into a PNG file of the same size.
+pub fn to_png(bytes: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    let mut png = Cursor::new(Vec::new());
+    open(bytes)?.write_to(&mut png, ImageFormat::Png)?;
+    Ok(png.into_inner())
+}
+
+/// Decodes the first frame of a GIF, JPEG, PNG or WebP file. The result is made
+/// smaller until it fits into the box, but never larger.
+pub fn decode(bytes: &[u8], max_width: u32, max_height: u32) -> Result<Bitmap, DecodeError> {
+    let mut picture = open(bytes)?;
     if picture.width() > max_width || picture.height() > max_height {
         picture = picture.resize(max_width.max(1), max_height.max(1), FilterType::Triangle);
     }
@@ -61,7 +73,7 @@ pub fn decode(bytes: &[u8], max_width: u32, max_height: u32) -> Result<Bitmap, D
 
 #[cfg(test)]
 mod tests {
-    use image::{ImageFormat, Rgba, RgbaImage};
+    use image::{Rgba, RgbaImage};
 
     use super::*;
 
@@ -97,6 +109,18 @@ mod tests {
             );
             assert_eq!(alpha, 255);
         }
+    }
+
+    #[test]
+    fn a_bitmap_file_becomes_a_png() {
+        let bitmap = file(8, 4, ImageFormat::Bmp);
+        let png = to_png(&bitmap).unwrap();
+        assert_eq!(image::guess_format(&png).unwrap(), ImageFormat::Png);
+        assert_eq!(
+            decode(&png, 100, 100).unwrap(),
+            decode(&bitmap, 100, 100).unwrap()
+        );
+        assert!(to_png(&bitmap[..60]).is_err());
     }
 
     #[test]

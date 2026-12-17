@@ -1,7 +1,8 @@
 //! Files that wait to be sent with the next message.
 
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, sync::Arc};
 
+use freephoenix_media::to_png;
 use freephoenix_model::{Permissions, Upload, UploadSource};
 use gpui_kit::{
     component::{
@@ -49,12 +50,19 @@ impl Feed {
     }
 
     pub(super) fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // More would be refused anyway.
+        let paths = paths.into_iter().take(Upload::MAX_COUNT + 1);
+        self.attach_later(move || paths.map(look_at).collect(), cx);
+    }
+
+    /// Prepares files away from the interface thread.
+    fn attach_later(
+        &mut self,
+        prepare: impl FnOnce() -> Vec<Result<Upload, String>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let channel = self.state.open_channel();
-        let files = cx.background_spawn(async move {
-            // More would be refused anyway.
-            let paths = paths.into_iter().take(Upload::MAX_COUNT + 1);
-            paths.map(look_at).collect::<Vec<_>>()
-        });
+        let files = cx.background_spawn(async move { prepare() });
         cx.spawn(async move |this, cx| {
             let files = files.await;
             let _ = this.update(cx, |this, cx| {
@@ -79,18 +87,17 @@ impl Feed {
         for entry in item.entries() {
             match entry {
                 ClipboardEntry::ExternalPaths(list) => paths.extend_from_slice(list.paths()),
-                ClipboardEntry::Image(image) => pictures.push(Ok(Upload {
-                    name: format!("picture.{}", image.format.extension()),
-                    size: image.bytes.len() as u64,
-                    source: UploadSource::Bytes(image.bytes.as_slice().into()),
-                })),
+                ClipboardEntry::Image(image) => pictures.push(image.clone()),
                 ClipboardEntry::String(_) => has_text = true,
             }
         }
         if !paths.is_empty() {
             self.attach_paths(paths, cx);
         } else if !pictures.is_empty() && !has_text {
-            self.attach(pictures, cx);
+            self.attach_later(
+                move || pictures.iter().map(|image| Ok(pasted(image))).collect(),
+                cx,
+            );
         } else {
             return false;
         }
@@ -176,6 +183,23 @@ impl Feed {
                 .children(files)
                 .children(note),
         )
+    }
+}
+
+/// Windows gives pictures as bitmap files. They are large, and Discord shows
+/// them as files.
+fn pasted(image: &Image) -> Upload {
+    let png = (image.format == ImageFormat::Bmp)
+        .then(|| to_png(&image.bytes).ok())
+        .flatten();
+    let (extension, bytes): (_, Arc<[u8]>) = match png {
+        Some(png) => (ImageFormat::Png.extension(), png.into()),
+        None => (image.format.extension(), image.bytes.as_slice().into()),
+    };
+    Upload {
+        name: format!("picture.{extension}"),
+        size: bytes.len() as u64,
+        source: UploadSource::Bytes(bytes),
     }
 }
 

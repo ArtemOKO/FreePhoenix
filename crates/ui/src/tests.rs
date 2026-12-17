@@ -565,6 +565,21 @@ fn sends_pasted_files(cx: &mut TestAppContext) {
     );
     cx.simulate_keystrokes("enter");
     assert!(core.next().is_none(), "the files are gone");
+
+    // Windows gives pictures as bitmap files.
+    let mut bitmap = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(8, 4)
+        .write_to(&mut bitmap, image::ImageFormat::Bmp)
+        .unwrap();
+    let picture = Image::from_bytes(ImageFormat::Bmp, bitmap.into_inner());
+    cx.write_to_clipboard(ClipboardItem::new_image(&picture));
+    cx.simulate_keystrokes("ctrl-v");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    let Some(Command::Send { files, .. }) = core.next() else {
+        panic!("the bitmap was not sent");
+    };
+    assert_eq!(files[0].name, "picture.png");
 }
 
 #[gpui_kit::test]

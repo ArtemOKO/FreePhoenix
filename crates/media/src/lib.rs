@@ -7,4 +7,4 @@ mod disk_cache;
 mod picture;
 
 pub use disk_cache::{DiskCache, PictureKey};
-pub use picture::{Bitmap, DecodeError, decode};
+pub use picture::{Bitmap, DecodeError, decode, to_png};
